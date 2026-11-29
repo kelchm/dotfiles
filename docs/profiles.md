@@ -61,6 +61,7 @@ Changing `profile` alone does not reset persisted module choices. To adopt a new
 5. Remove legacy RTK hooks, global tool requests, and installations (`agents`; macOS/Windows only).
 6. Install `github/gh-stack` if missing (`tools`), pinned to v0.2.0.
 7. Build and install `~/.local/bin/hidden-display` from `~/.local/share/hidden-display/hidden-display.m` (`tools`; macOS only, requires Xcode Command Line Tools).
+8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking read-only check for APFS mount/quota, Time Machine exclusion, and snapshots.
 
 Set `bootstrap = false` to apply only configuration. `chezmoi apply --exclude scripts` also skips scripts for one invocation. Bootstrap scripts use `run_onchange_`; they run when their rendered contents change, rather than on every apply.
 
@@ -112,7 +113,37 @@ The REA version belongs in `dotfiles.pins.rea` in `.chezmoidata.toml`; `harness:
 
 The `tools` module also deploys two helpers alongside the core harnesses:
 
-- **Mr. Boxington (`~/.config/mise/conf.d/mbx.toml`):** deployed on Apple Silicon macOS, Linux, and Windows (skipped on Intel macOS, where `mr-boxington` has no release binary). Pins `mr-boxington` in `.chezmoidata.toml`, uses `mbx`'s native per-OS cache directory (`~/Library/Caches/mbx`, `~/.cache/mbx`, `%LOCALAPPDATA%\mbx`), and adds a `[wrappers.cargo]` command wrapper (`MBX_CARGO_SHIM_MODE=1`) so plain `cargo` runs share cached compilations and copy-on-write outputs on APFS, Btrfs, XFS, or ReFS Dev Drive (hard links on ext4; copies on plain NTFS; managed `target` symlinks on Windows use Developer Mode). Cache sizing is left machine-local (`mbx`'s built-in disk-proportional defaults, or per-machine `mbx settings set gc.max_total_size <size>`) so dotfiles does not override `mbx`'s own configuration file. Projects that set `CARGO_TARGET_DIR`, `--target-dir`, or `build.target-dir` keep their own target directory; `build.build-dir` is also left intact (with the check lane disabled). Bypass `mbx` for one command with `MBX_DISABLE=1 cargo ...` (or `$env:MBX_DISABLE="1"; try { cargo ... } finally { Remove-Item Env:MBX_DISABLE }` in PowerShell). After enabling or updating without bootstrap, run `mise install && mise reshim`.
+- **Mr. Boxington (`~/.config/mise/conf.d/mbx.toml`):** deployed on Apple Silicon macOS, Linux, and Windows (skipped on Intel macOS, where `mr-boxington` has no release binary). Pins `mr-boxington` in `.chezmoidata.toml`, uses `mbx`'s native per-OS cache directory (`~/Library/Caches/mbx`, `~/.cache/mbx`, `%LOCALAPPDATA%\mbx`) by default, and adds a `[wrappers.cargo]` command wrapper (`MBX_CARGO_SHIM_MODE=1`) so plain `cargo` runs share cached compilations and copy-on-write outputs on APFS, Btrfs, XFS, or ReFS Dev Drive (hard links on ext4; copies on plain NTFS; managed `target` symlinks on Windows use Developer Mode). Projects that set `CARGO_TARGET_DIR`, `--target-dir`, or `build.target-dir` keep their own target directory; `build.build-dir` is also left intact (with the check lane disabled). Bypass `mbx` for one command with `MBX_DISABLE=1 cargo ...` (or `$env:MBX_DISABLE="1"; try { cargo ... } finally { Remove-Item Env:MBX_DISABLE }` in PowerShell). After enabling or updating without bootstrap, run `mise install && mise reshim`. For `rust-analyzer` background checks, run `mbx setup` interactively (choose *Create the shim without activating it* so mise's wrapper stays authoritative).
+
+  **Optional per-machine `[data.mbx]` settings:** by default `mbx` owns its own `config.toml` and disk-proportional budgets. To declare machine-local `mbx` settings in `chezmoi.toml` (`chezmoi edit-config`), add `[data.mbx]` using `mbx`'s native setting names (flat or nested tables; lists are joined for `mbx settings set`):
+
+  ```toml
+  [data.mbx]
+      cache_dir = "/Volumes/BuildCache/mbx"
+      "gc.max_total_size" = "40GiB"
+      "gc.rustc_max_age" = "90d"
+      "target.evict_first" = [".t3/worktrees", ".claude/worktrees"]
+  ```
+
+  Bootstrap step 8 applies declared entries through `mbx settings set` so `mbx` itself handles validation, `0600` permissions, config-path resolution (including `$XDG_CONFIG_HOME`), and preserving unrelated local keys (`remote.token` is rejected here; use `remote.token_file` or `MBX_REMOTE_TOKEN`). Removing a key from `[data.mbx]` relinquishes it to local control (`mbx settings unset <key>` resets it). With `bootstrap = false`, run `mbx settings set` manually.
+
+  **macOS dedicated APFS build volume (Time Machine snapshot isolation):** macOS Time Machine local snapshots are volume-wide on `/System/Volumes/Data`, so excluding `~/Library/Caches/mbx` does not stop snapshots from pinning deleted Rust cache churn. On macOS machines with heavy Rust builds, put `cache_dir` on a separate APFS volume with a hard quota and a root-only volume-wide exclusion (unmounted `/Volumes/<Name>` paths fail closed in `mbx` rather than falling back to Data):
+
+  ```bash
+  # 1. Create a bounded APFS volume in your startup APFS container (find container via `diskutil info /System/Volumes/Data`) and exclude it from Time Machine:
+  sudo diskutil apfs addVolume disk3 APFS BuildCache -quota 60GiB
+  sudo tmutil addexclusion -v /Volumes/BuildCache
+
+  # 2. Declare [data.mbx] (above) via `chezmoi edit-config`, then run `chezmoi diff && chezmoi apply`.
+  # 3. If migrating from ~/Library/Caches/mbx, clean old managed targets, links, and incremental state once builds are idle:
+  MBX_CACHE_DIR="$HOME/Library/Caches/mbx" mbx clean --under "$HOME"
+
+  # 4. Verify `mbx` health plus the three macOS volume invariants `mbx doctor` does not cover:
+  mbx doctor
+  diskutil apfs list
+  tmutil isexcluded /Volumes/BuildCache             # must start with [Excluded]
+  diskutil apfs listSnapshots /Volumes/BuildCache   # expect 0 Time Machine snapshots
+  ```
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
 
 ## Extending the repo

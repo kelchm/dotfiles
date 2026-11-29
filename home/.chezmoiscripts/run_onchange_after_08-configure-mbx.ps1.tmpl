@@ -1,0 +1,30 @@
+{{- if and .bootstrap .modules.tools (eq .chezmoi.os "windows") (hasKey . "mbx") -}}
+{{- $settings := includeTemplate "mbx-settings.tmpl" (dict "mbx" .mbx) | fromJson -}}
+{{- if gt (len $settings) 0 -}}
+$miseDataDir = if ($env:MISE_DATA_DIR) { $env:MISE_DATA_DIR } else { Join-Path $env:LOCALAPPDATA "mise" }
+$env:Path = (Join-Path $miseDataDir "shims") + ";" + $env:Path + ";" + [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+
+$mbxCmd = Get-Command mbx -ErrorAction SilentlyContinue
+$mbxBin = if ($mbxCmd) { $mbxCmd.Source } elseif (Get-Command mise -ErrorAction SilentlyContinue) { (mise which mbx 2>$null | Select-Object -First 1) } else { $null }
+if (-not $mbxBin) {
+    Write-Error "mbx not found on PATH. Run 'mise install && mise reshim', then retry 'chezmoi apply'."
+    exit 1
+}
+
+$previousShimMode = $env:MBX_CARGO_SHIM_MODE
+try {
+    Remove-Item Env:MBX_CARGO_SHIM_MODE -ErrorAction SilentlyContinue
+{{- range $key := keys $settings | sortAlpha }}
+{{- $val := index $settings $key }}
+    $val = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{{ $val | b64enc }}'))
+    & $mbxBin settings set -- '{{ $key }}' $val
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+{{- end }}
+} finally {
+    if ($null -ne $previousShimMode) {
+        $env:MBX_CARGO_SHIM_MODE = $previousShimMode
+    }
+}
+exit 0
+{{- end }}
+{{- end }}

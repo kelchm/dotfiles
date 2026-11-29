@@ -1,0 +1,60 @@
+{{- /* Validate [data.mbx] and flatten 1- or 2-level keys to JSON for `mbx settings set`. */ -}}
+{{- $mbx := .mbx -}}
+{{- if not (kindIs "map" $mbx) -}}
+  {{- fail "[data.mbx] must be a TOML table." -}}
+{{- end -}}
+{{- $flat := dict -}}
+{{- range $k1 := keys $mbx | sortAlpha -}}
+  {{- $v1 := index $mbx $k1 -}}
+  {{- if not (regexMatch `^[A-Za-z0-9_.-]+$` $k1) -}}
+    {{- fail (printf "mbx key %q contains invalid characters." $k1) -}}
+  {{- end -}}
+  {{- $entries := dict -}}
+  {{- if kindIs "map" $v1 -}}
+    {{- if contains "." $k1 -}}
+      {{- fail (printf "mbx.%s is a nested table and cannot be set via 'mbx settings set'; edit mbx/config.toml directly." $k1) -}}
+    {{- end -}}
+    {{- range $k2 := keys $v1 | sortAlpha -}}
+      {{- if not (regexMatch `^[A-Za-z0-9_-]+$` $k2) -}}
+        {{- fail (printf "mbx key %q.%q contains invalid characters." $k1 $k2) -}}
+      {{- end -}}
+      {{- $_ := set $entries (printf "%s.%s" $k1 $k2) (index $v1 $k2) -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $_ := set $entries $k1 $v1 -}}
+  {{- end -}}
+  {{- range $key := keys $entries | sortAlpha -}}
+    {{- $val := index $entries $key -}}
+    {{- if hasKey $flat $key -}}
+      {{- fail (printf "Duplicate mbx setting %q in [data.mbx]." $key) -}}
+    {{- end -}}
+    {{- if eq $key "remote.token" -}}
+      {{- fail "mbx.remote.token must not be placed in [data.mbx] (it would appear in rendered scripts and process arguments); use remote.token_file or MBX_REMOTE_TOKEN instead." -}}
+    {{- end -}}
+    {{- if kindIs "map" $val -}}
+      {{- fail (printf "mbx.%s is a nested table and cannot be set via 'mbx settings set'; edit mbx/config.toml directly." $key) -}}
+    {{- else if kindIs "string" $val -}}
+      {{- if or (eq $val "") (regexMatch `[\r\n]` $val) -}}
+        {{- fail (printf "mbx.%s must be a non-empty single-line string (remove the key or run 'mbx settings unset %s')." $key $key) -}}
+      {{- end -}}
+      {{- $_ := set $flat $key $val -}}
+    {{- else if kindIs "slice" $val -}}
+      {{- if eq (len $val) 0 -}}
+        {{- fail (printf "mbx.%s list must not be empty (remove the key or run 'mbx settings unset %s')." $key $key) -}}
+      {{- end -}}
+      {{- $items := list -}}
+      {{- range $item := $val -}}
+        {{- if or (not (kindIs "string" $item)) (eq $item "") (regexMatch `[,\r\n]` $item) -}}
+          {{- fail (printf "mbx.%s list items must be non-empty strings without commas or newlines." $key) -}}
+        {{- end -}}
+        {{- $items = append $items $item -}}
+      {{- end -}}
+      {{- $_ := set $flat $key (join "," $items) -}}
+    {{- else if or (kindIs "bool" $val) (kindIs "int" $val) (kindIs "int64" $val) (kindIs "uint64" $val) (kindIs "float64" $val) -}}
+      {{- $_ := set $flat $key (printf "%v" $val) -}}
+    {{- else -}}
+      {{- fail (printf "mbx.%s has unsupported value type %s." $key (kindOf $val)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $flat | toJson -}}

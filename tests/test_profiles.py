@@ -1,4 +1,5 @@
 """Exercise real chezmoi renders/applies without touching the user's home."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ class Profiles(unittest.TestCase):
         self.platform = "linux"
         self.arch = None
 
-    def configure(self, profile="omarchy", *, bootstrap=False, **overrides):
+    def configure(self, profile="omarchy", *, bootstrap=False, extra="", **overrides):
         data = dict(profile=profile, name="Test User", email="test@example.com",
                     signingMethod="none", signingKey="", sshAgent="system",
                     bootstrap=bootstrap)
@@ -42,6 +43,8 @@ class Profiles(unittest.TestCase):
         data.update(overrides)
         text = "[data]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in data.items())
         text += "[data.modules]\n" + "".join(f"{k} = {str(v).lower()}\n" for k, v in modules.items())
+        if extra:
+            text += "\n" + extra.lstrip("\n")
         self.config.write_text(text)
 
     def chezmoi(self, *args, check=True, env=None):
@@ -839,6 +842,243 @@ signingMethod = "none"
         self.assertIn(str(wrapper_bin), unshadowed)
         self.assertIn(str(cargo_bin), unshadowed)
         self.assertLess(unshadowed.index(str(cargo_bin)), unshadowed.index(str(wrapper_bin)))
+
+    def test_mbx_declarative_settings_scoping_validation_and_init_survival(self):
+        sh_script = ROOT / "home/.chezmoiscripts/run_onchange_after_08-configure-mbx.sh.tmpl"
+        ps1_script = ROOT / "home/.chezmoiscripts/run_onchange_after_08-configure-mbx.ps1.tmpl"
+
+        # Without [data.mbx], neither configure script renders on any platform.
+        for platform, arch in [("darwin", "arm64"), ("linux", "amd64"), ("windows", "amd64")]:
+            with self.subTest(unset_platform=platform):
+                self.platform = platform
+                self.arch = arch
+                self.configure("standalone", bootstrap=True)
+                self.assertEqual(self.chezmoi("execute-template", "-f", str(sh_script)).stdout.strip(), "")
+                self.assertEqual(self.chezmoi("execute-template", "-f", str(ps1_script)).stdout.strip(), "")
+
+        # Invalid [data.mbx] shapes fail fast during managed/init.
+        self.platform = "darwin"
+        self.arch = "arm64"
+        invalid_cases = [
+            ('mbx = false\n', "[data.mbx] must be a TOML table"),
+            ('[data.mbx]\ncache_dir = ""\n', "non-empty single-line string"),
+            ('[data.mbx]\ncache_dir = "a\\nb"\n', "non-empty single-line string"),
+            ('[data.mbx]\n"target.evict_first" = []\n', "must not be empty"),
+            ('[data.mbx]\n"target.evict_first" = ["a,b"]\n', "without commas or newlines"),
+            ('[data.mbx]\n"gc.max_total_size" = "40GiB"\n[data.mbx.gc]\nmax_total_size = "30GiB"\n', "Duplicate mbx setting"),
+            ('[data.mbx.remote]\ntoken = "secret"\n', "remote.token_file"),
+            ('[data.mbx.linker.profiles]\ndev = "lld"\n', "nested table"),
+        ]
+        for extra, expected_err in invalid_cases:
+            with self.subTest(invalid=expected_err):
+                if extra.startswith("mbx ="):
+                    self.configure("standalone")
+                    self.config.write_text(self.config.read_text().replace("[data.modules]", extra + "[data.modules]"))
+                else:
+                    self.configure("standalone", extra=extra)
+                res = self.chezmoi("managed", check=False)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_err, res.stderr)
+
+        # Valid [data.mbx] survives chezmoi init and renders properly per platform.
+        valid_extra = (
+            '[data.mbx]\n'
+            'cache_dir = "/Volumes/TestBuildVol/mbx"\n'
+            'savings = "plain"\n'
+            '[data.mbx.gc]\n'
+            'max_total_size = "40GiB"\n'
+            'auto = true\n'
+            '[data.mbx.target]\n'
+            'evict_first = [".t3/worktrees", ".claude/worktrees"]\n'
+        )
+        self.configure("standalone", bootstrap=True, extra=valid_extra)
+        self.chezmoi("init")
+        saved = tomllib.loads(self.config.read_text())["data"]["mbx"]
+        self.assertEqual(saved["cache_dir"], "/Volumes/TestBuildVol/mbx")
+        self.assertEqual(saved["gc"], {"max_total_size": "40GiB", "auto": True})
+        self.assertEqual(saved["target"]["evict_first"], [".t3/worktrees", ".claude/worktrees"])
+
+        rendered_darwin = self.chezmoi("execute-template", "-f", str(sh_script)).stdout
+        self.assertIn("settings set -- 'cache_dir' '/Volumes/TestBuildVol/mbx'", rendered_darwin)
+        self.assertIn("settings set -- 'gc.auto' 'true'", rendered_darwin)
+        self.assertIn("settings set -- 'gc.max_total_size' '40GiB'", rendered_darwin)
+        self.assertIn("settings set -- 'target.evict_first' '.t3/worktrees,.claude/worktrees'", rendered_darwin)
+        self.assertIn("tmutil", rendered_darwin)
+
+        # Intel macOS skips mbx scripts.
+        self.arch = "amd64"
+        self.assertEqual(self.chezmoi("execute-template", "-f", str(sh_script)).stdout.strip(), "")
+
+        # Linux renders POSIX script without the macOS APFS volume check.
+        self.platform = "linux"
+        self.arch = "amd64"
+        rendered_linux = self.chezmoi("execute-template", "-f", str(sh_script)).stdout
+        self.assertIn("settings set -- 'gc.max_total_size' '40GiB'", rendered_linux)
+        self.assertNotIn("tmutil", rendered_linux)
+
+        # Windows renders pure-ASCII PowerShell base64 decoding (safe for non-ASCII & curly apostrophes on PS 5.1).
+        self.platform = "windows"
+        win_path = "D:\\O\u2019Brien\\mbx"
+        self.configure("standalone", bootstrap=True, extra=f'[data.mbx]\ncache_dir = {json.dumps(win_path)}\n"gc.max_total_size" = "40GiB"\n')
+        rendered_win = self.chezmoi("execute-template", "-f", str(ps1_script)).stdout
+        self.assertTrue(rendered_win.isascii())
+        self.assertIn(base64.b64encode(win_path.encode("utf-8")).decode("ascii"), rendered_win)
+        self.assertIn("& $mbxBin settings set -- 'cache_dir' $val", rendered_win)
+        self.assertIn(base64.b64encode(b"40GiB").decode("ascii"), rendered_win)
+
+    def test_mbx_configure_script_execution_and_macos_volume_check(self):
+        if os.name == "nt":
+            return
+        sh_script = ROOT / "home/.chezmoiscripts/run_onchange_after_08-configure-mbx.sh.tmpl"
+        self.platform = "darwin"
+        self.arch = "arm64"
+        self.configure(
+            "standalone",
+            bootstrap=True,
+            extra=(
+                '[data.mbx]\n'
+                'cache_dir = "/Volumes/TestBuildVol/mbx"\n'
+                '"gc.max_total_size" = "40GiB"\n'
+                '"target.evict_first" = [".t3/worktrees", ".claude/worktrees"]\n'
+            ),
+        )
+        rendered = self.chezmoi("execute-template", "-f", str(sh_script)).stdout
+
+        # 1. Fails cleanly when mbx is unavailable so chezmoi retries on next apply.
+        empty_bin = self.base / "empty-bin"
+        empty_bin.mkdir()
+        missing_mbx = subprocess.run(
+            ["bash"], input=rendered, text=True, capture_output=True,
+            env={"HOME": str(self.home), "PATH": f"{empty_bin}:/usr/bin:/bin"},
+        )
+        self.assertNotEqual(missing_mbx.returncode, 0)
+        self.assertIn("mbx not found", missing_mbx.stderr)
+
+        # 2. Stub mbx + unmounted /Volumes/TestBuildVol: applies settings with MBX_CARGO_SHIM_MODE unset,
+        #    warns non-blockingly about missing volume, and exits 0.
+        bins = self.base / "bin"
+        bins.mkdir()
+        calls_file = self.base / "mbx-calls.jsonl"
+        (bins / "mbx").write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['MBX_CALLS'], 'a') as f:\n"
+            "    f.write(json.dumps({'args': sys.argv[1:], 'shim': os.environ.get('MBX_CARGO_SHIM_MODE')}) + '\\n')\n"
+        )
+        (bins / "mbx").chmod(0o755)
+        (bins / "diskutil").write_text(
+            "#!/usr/bin/env python3\n"
+            "import plistlib, sys\n"
+            "sys.stdout.buffer.write(plistlib.dumps({'APFSContainerReference': 'disk9'}))\n"
+        )
+        (bins / "diskutil").chmod(0o755)
+        volumes = self.base / "Volumes"
+        volumes.mkdir()
+        base_env = {
+            "HOME": str(self.home),
+            "PATH": f"{bins}:{os.path.dirname(shutil.which('python3') or '/usr/bin/python3')}:/usr/bin:/bin",
+            "MBX_CALLS": str(calls_file),
+            "MBX_CARGO_SHIM_MODE": "1",
+            "MBX_VOLUMES_ROOT": str(volumes),
+        }
+        res = subprocess.run(["bash"], input=rendered, text=True, capture_output=True, env=base_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+        self.assertEqual(
+            [c["args"] for c in calls],
+            [
+                ["settings", "set", "--", "cache_dir", "/Volumes/TestBuildVol/mbx"],
+                ["settings", "set", "--", "gc.max_total_size", "40GiB"],
+                ["settings", "set", "--", "target.evict_first", ".t3/worktrees,.claude/worktrees"],
+            ],
+        )
+        self.assertTrue(all(c["shim"] is None for c in calls))
+        self.assertIn("is not a mounted filesystem", res.stderr)
+        self.assertIn("diskutil apfs addVolume disk9 APFS TestBuildVol -quota 60GiB", res.stderr)
+
+        # 3. Mounted-volume macOS checks: missing quota + missing TM exclusion + leftover snapshots warn non-blockingly;
+        #    a healthy APFS volume with quota, [Excluded], and 0 snapshots prints no warnings.
+        if Path("/dev").is_dir() and os.stat("/dev").st_dev != os.stat("/").st_dev:
+            self.configure("standalone", bootstrap=True, extra='[data.mbx]\ncache_dir = "/Volumes/dev/mbx"\n')
+            rendered_mounted = self.chezmoi("execute-template", "-f", str(sh_script)).stdout
+            (bins / "diskutil").write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, plistlib, sys\n"
+                "healthy = os.environ.get('TEST_HEALTHY') == '1'\n"
+                "if sys.argv[1:3] == ['info', '-plist']:\n"
+                "    out = {'DeviceIdentifier': 'disk9s2', 'FilesystemType': 'apfs'}\n"
+                "elif sys.argv[1:4] == ['apfs', 'list', '-plist']:\n"
+                "    out = {'Containers': [{'Volumes': [{'DeviceIdentifier': 'disk9s2', 'CapacityQuota': 60 * 1024**3 if healthy else 0}]}]}\n"
+                "elif sys.argv[1:4] == ['apfs', 'listSnapshots', '-plist']:\n"
+                "    if os.environ.get('TEST_SNAP_FAIL') == '1':\n"
+                "        raise SystemExit(1)\n"
+                "    snaps = [] if healthy else [{'SnapshotName': 'com.apple.TimeMachine.2026-01-01-000000.local', 'SnapshotUUID': 'UUID-1'}]\n"
+                "    out = {'Snapshots': snaps}\n"
+                "else:\n"
+                "    raise SystemExit(1)\n"
+                "sys.stdout.buffer.write(plistlib.dumps(out))\n"
+            )
+            (bins / "diskutil").chmod(0o755)
+            (bins / "tmutil").write_text(
+                "#!/bin/sh\n"
+                "if [ \"$TEST_HEALTHY\" = 1 ]; then echo '[Excluded]  /dev'; else echo '[Included]  /dev'; fi\n"
+            )
+            (bins / "tmutil").chmod(0o755)
+            unhealthy = subprocess.run(
+                ["bash"], input=rendered_mounted, text=True, capture_output=True,
+                env=dict(base_env, MBX_VOLUMES_ROOT="/", TEST_HEALTHY="0"),
+            )
+            self.assertEqual(unhealthy.returncode, 0, unhealthy.stderr)
+            self.assertIn("no APFS hard quota", unhealthy.stderr)
+            self.assertIn("not excluded from Time Machine", unhealthy.stderr)
+            self.assertIn("1 Time Machine snapshot(s) remain", unhealthy.stderr)
+            self.assertIn("UUID-1", unhealthy.stderr)
+
+            healthy = subprocess.run(
+                ["bash"], input=rendered_mounted, text=True, capture_output=True,
+                env=dict(base_env, MBX_VOLUMES_ROOT="/", TEST_HEALTHY="1"),
+            )
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            self.assertEqual(healthy.stderr, "")
+
+            snap_fail = subprocess.run(
+                ["bash"], input=rendered_mounted, text=True, capture_output=True,
+                env=dict(base_env, MBX_VOLUMES_ROOT="/", TEST_HEALTHY="1", TEST_SNAP_FAIL="1"),
+            )
+            self.assertEqual(snap_fail.returncode, 0, snap_fail.stderr)
+            self.assertIn("could not inspect Time Machine snapshots", snap_fail.stderr)
+
+        # 4. When real mbx binary is installed locally, verify end-to-end config.toml write, 0600 mode, and preservation.
+        real_mbx = None
+        if shutil.which("mise"):
+            probe = subprocess.run(["mise", "which", "mbx"], text=True, capture_output=True)
+            if probe.returncode == 0 and probe.stdout.strip():
+                real_mbx = probe.stdout.strip()
+        if not real_mbx:
+            cand = shutil.which("mbx")
+            if cand and "mise/shims" not in cand:
+                real_mbx = cand
+        if real_mbx and os.uname().sysname == "Darwin":
+            real_home = self.base / "real-mbx-home"
+            cfg = real_home / "Library/Application Support/mbx/config.toml"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text('# keep comment\nsavings = "plain"\n')
+            cfg.chmod(0o600)
+            real_env = dict(base_env, HOME=str(real_home), PATH=f"{os.path.dirname(real_mbx)}:{base_env['PATH']}")
+            real_res = subprocess.run(["bash"], input=rendered, text=True, capture_output=True, env=real_env)
+            self.assertEqual(real_res.returncode, 0, real_res.stderr)
+            self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+            text = cfg.read_text()
+            self.assertIn("# keep comment", text)
+            parsed = tomllib.loads(text)
+            self.assertEqual(parsed["savings"], "plain")
+            self.assertEqual(parsed["cache_dir"], "/Volumes/TestBuildVol/mbx")
+            self.assertEqual(parsed["gc"]["max_total_size"], "40GiB")
+            self.assertEqual(parsed["target"]["evict_first"], [".t3/worktrees", ".claude/worktrees"])
+
+        # 5. Shared agent instructions include the Cargo guidance.
+        self.apply()
+        self.assertIn("CARGO_TARGET_DIR", (self.home / ".claude/CLAUDE.md").read_text())
 
 
 if __name__ == "__main__":
