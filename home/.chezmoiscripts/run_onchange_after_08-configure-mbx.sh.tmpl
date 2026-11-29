@@ -71,6 +71,13 @@ if (
     )
     raise SystemExit(0)
 
+cache_path = os.path.join(vol, *parts[1:])
+real_vol = os.path.realpath(vol)
+real_cache = os.path.realpath(cache_path)
+if real_cache != real_vol and not real_cache.startswith(real_vol + os.sep):
+    print(f"warning: mbx cache_dir ({cache_dir}) resolves to {real_cache}, outside volume {vol}.", file=sys.stderr)
+    raise SystemExit(0)
+
 info = plist_cmd(["diskutil", "info", "-plist", vol])
 dev = info.get("DeviceIdentifier") if info else None
 if not info or info.get("FilesystemType") != "apfs":
