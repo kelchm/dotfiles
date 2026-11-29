@@ -1,0 +1,1400 @@
+#!/usr/bin/env python3
+"""Read-only drift check, idempotent setup, and target migration for a macOS mbx APFS build volume."""
+from __future__ import annotations
+
+import argparse
+from decimal import Decimal, InvalidOperation
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:  # pragma: no cover - fallback for macOS /usr/bin/python3 (3.9)
+    tomllib = None
+
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+KIB = 1024
+DEFAULT_MIN_FREE_FLOOR = 5 * GIB
+DEFAULT_MIN_FREE_CEIL = 50 * GIB
+DEFAULT_VOLUME_NAME = "BuildCache"
+
+_INT_SIZE_RE = re.compile(r"^\s*([0-9]+)\s*$")
+_UNIT_SIZE_RE = re.compile(
+    r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|TiB|K|KB|M|MB|G|GB|T|TB)\s*$",
+    re.IGNORECASE,
+)
+_UNIT_MULTIPLIERS = {
+    "b": 1,
+    "kib": 1024,
+    "mib": 1024 ** 2,
+    "gib": 1024 ** 3,
+    "tib": 1024 ** 4,
+    "k": 1000,
+    "kb": 1000,
+    "m": 1000 ** 2,
+    "mb": 1000 ** 2,
+    "g": 1000 ** 3,
+    "gb": 1000 ** 3,
+    "t": 1000 ** 4,
+    "tb": 1000 ** 4,
+}
+_PRUNE_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".zig-cache", ".tox"}
+_RUST_BUILD_PROCS = {"cargo", "rustc", "mbx"}
+
+
+def parse_size_bytes(raw: str) -> int:
+    """Parse a byte size matching mbx 1.30.0 (integer bytes, binary *iB, decimal K/M/G/T/*B)."""
+    int_match = _INT_SIZE_RE.match(raw)
+    if int_match:
+        result = int(int_match.group(1))
+        if result > (1 << 64) - 1:
+            raise ValueError(f"size {raw!r} exceeds 64-bit unsigned range")
+        return result
+    unit_match = _UNIT_SIZE_RE.match(raw)
+    if not unit_match:
+        raise ValueError(f"invalid size {raw!r}")
+    number_str, unit = unit_match.groups()
+    try:
+        value = Decimal(number_str)
+    except InvalidOperation as exc:
+        raise ValueError(f"invalid size {raw!r}") from exc
+    multiplier = _UNIT_MULTIPLIERS[unit.lower()]
+    result = int(value * multiplier)
+    if result > (1 << 64) - 1:
+        raise ValueError(f"size {raw!r} exceeds 64-bit unsigned range")
+    return result
+
+
+def parse_min_free_size(raw: str) -> int | None:
+    """Parse gc.min_free_size; returns None when disabled via 'none' or 0 bytes."""
+    if raw.strip().lower() == "none":
+        return None
+    val = parse_size_bytes(raw)
+    return None if val == 0 else val
+
+
+def format_gib(num_bytes: int) -> str:
+    if num_bytes >= GIB:
+        return f"{num_bytes / GIB:.2f} GiB"
+    if num_bytes >= MIB:
+        return f"{num_bytes / MIB:.1f} MiB"
+    if num_bytes >= KIB:
+        return f"{num_bytes / KIB:.1f} KiB"
+    return f"{num_bytes} B"
+
+
+def _strip_toml_comment(line: str) -> str:
+    """Remove any `# ...` comment outside single- or double-quoted TOML strings."""
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if in_quote == '"':
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = None
+        elif in_quote == "'":
+            if ch == "'":
+                in_quote = None
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "#":
+                return line[:idx]
+    return line
+
+
+def _decode_toml_basic_string(raw: str) -> str:
+    """Decode TOML basic-string escapes while preserving literal Unicode characters."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    escapes = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+    while i < n:
+        ch = raw[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            raise ValueError("unterminated escape sequence in TOML string")
+        esc = raw[i]
+        if esc in escapes:
+            out.append(escapes[esc])
+            i += 1
+        elif esc == "u":
+            hex_part = raw[i + 1 : i + 5]
+            if len(hex_part) != 4:
+                raise ValueError("invalid \\u escape in TOML string")
+            out.append(chr(int(hex_part, 16)))
+            i += 5
+        elif esc == "U":
+            hex_part = raw[i + 1 : i + 9]
+            if len(hex_part) != 8:
+                raise ValueError("invalid \\U escape in TOML string")
+            out.append(chr(int(hex_part, 16)))
+            i += 9
+        else:
+            raise ValueError(f"unsupported escape \\{esc} in TOML string")
+    return "".join(out)
+
+
+def _parse_toml_section_fallback(text: str, section: str) -> dict[str, str]:
+    """Minimal Python 3.9 fallback parser for a flat string table (e.g. [data.mbx])."""
+    current_section = ""
+    result: dict[str, str] = {}
+    parent_section, _, child_key = section.rpartition(".")
+    for lineno, raw_line in enumerate(text.splitlines(), 1):
+        stripped = _strip_toml_comment(raw_line).strip()
+        if not stripped:
+            continue
+        if stripped.startswith("["):
+            if not stripped.endswith("]"):
+                raise ValueError(f"line {lineno}: malformed TOML header {stripped!r}")
+            current_section = stripped[1:-1].strip()
+            continue
+        if current_section == parent_section and child_key and "=" in stripped:
+            key_candidate = stripped.split("=", 1)[0].strip()
+            if key_candidate == child_key:
+                raise ValueError(
+                    f"line {lineno}: [{section}] must be a TOML table section (inline or non-table '{child_key} = ...' is not supported)"
+                )
+            continue
+        if current_section != section:
+            continue
+        if "=" not in stripped:
+            raise ValueError(f"line {lineno}: expected key = value in [{section}]")
+        key, raw_val = stripped.split("=", 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            result[key] = _decode_toml_basic_string(val[1:-1])
+        elif len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+            result[key] = val[1:-1]
+        else:
+            raise ValueError(f"line {lineno}: unsupported non-string value for {section}.{key}")
+    return result
+
+
+def load_chezmoi_mbx_config(config_path: Path) -> tuple[dict[str, str], str | None]:
+    """Read optional [data.mbx] settings from chezmoi.toml; return (values, error)."""
+    if not config_path.exists():
+        return {}, None
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return {}, f"could not read {config_path}: {exc}"
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            return {}, f"could not parse {config_path}: {exc}"
+        data_section = data.get("data", {})
+        if not isinstance(data_section, dict) or "mbx" not in data_section:
+            return {}, None
+        mbx = data_section["mbx"]
+        if not isinstance(mbx, dict):
+            return {}, f"[data.mbx] in {config_path} must be a TOML table"
+        parsed: dict[str, str] = {}
+        for k, v in mbx.items():
+            if not isinstance(v, str):
+                return {}, f"[data.mbx].{k} in {config_path} must be a string"
+            parsed[str(k)] = v
+        return parsed, None
+    try:
+        return _parse_toml_section_fallback(text, "data.mbx"), None
+    except ValueError as exc:
+        return {}, f"could not parse {config_path}: {exc}"
+
+
+def default_chezmoi_config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "chezmoi/chezmoi.toml"
+    return Path.home() / ".config/chezmoi/chezmoi.toml"
+
+
+def volume_mount_from_path(path: str, volumes_root: str = "/Volumes") -> str | None:
+    root = volumes_root.rstrip("/")
+    norm_path = path
+    if root == "/Volumes" and path.lower().startswith("/volumes/"):
+        norm_path = "/Volumes/" + path[len("/Volumes/") :]
+    prefix = f"{root}/"
+    if not norm_path.startswith(prefix):
+        return None
+    rest = norm_path[len(prefix) :]
+    vol_name = rest.split("/", 1)[0]
+    if not vol_name:
+        return None
+    return f"{root}/{vol_name}"
+
+
+def is_path_within(path: str, parent: str) -> bool:
+    p = os.path.normpath(path)
+    base = os.path.normpath(parent)
+    try:
+        return os.path.commonpath([p, base]) == base
+    except ValueError:
+        return False
+
+
+def paths_overlap(a: str, b: str, *, case_insensitive: bool | None = None) -> bool:
+    """Return True if path a and path b overlap (accounting for APFS case-insensitivity on macOS)."""
+    if case_insensitive is None:
+        case_insensitive = sys.platform == "darwin"
+    na = os.path.normpath(a)
+    nb = os.path.normpath(b)
+    if is_path_within(na, nb) or is_path_within(nb, na):
+        return True
+    ra = os.path.realpath(na)
+    rb = os.path.realpath(nb)
+    if is_path_within(ra, rb) or is_path_within(rb, ra):
+        return True
+    if case_insensitive:
+        la, lb = na.lower(), nb.lower()
+        if is_path_within(la, lb) or is_path_within(lb, la):
+            return True
+        lra, lrb = ra.lower(), rb.lower()
+        if is_path_within(lra, lrb) or is_path_within(lrb, lra):
+            return True
+    return False
+
+
+def check_ancestor_on_volume(path: str, volume: str, label: str) -> str | None:
+    """Verify the nearest existing ancestor of `path` stays on `volume`'s mounted filesystem."""
+    probe = Path(os.path.normpath(path))
+    vol_norm = os.path.normpath(volume)
+    while not os.path.lexists(probe) and str(probe) != vol_norm and probe != probe.parent:
+        probe = probe.parent
+    if probe.is_symlink() and not probe.exists():
+        return f"{label} path contains a broken symlink at {probe}"
+    try:
+        if os.stat(probe).st_dev != os.stat(volume).st_dev:
+            return f"{label} ({path}) resolves outside mounted volume {volume} at {probe}"
+    except OSError as exc:
+        return f"could not stat {probe}: {exc}"
+    return None
+
+
+def find_mbx_binary() -> str | None:
+    found = shutil.which("mbx")
+    if found:
+        return found
+    mise_data = Path(os.environ.get("MISE_DATA_DIR") or (Path.home() / ".local/share/mise"))
+    shim = mise_data / "shims/mbx"
+    if shim.is_file() and os.access(shim, os.X_OK):
+        return str(shim)
+    return None
+
+
+def run_cmd(cmd: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(cmd, capture_output=True, check=check)
+
+
+def load_plist(cmd: list[str]) -> tuple[dict[str, Any] | None, str]:
+    try:
+        proc = run_cmd(cmd)
+    except FileNotFoundError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        err = (
+            proc.stderr.decode("utf-8", errors="replace").strip()
+            or proc.stdout.decode("utf-8", errors="replace").strip()
+        )
+        return None, err or f"exit status {proc.returncode}"
+    try:
+        return plistlib.loads(proc.stdout), ""
+    except Exception as exc:
+        return None, f"failed to parse plist: {exc}"
+
+
+def find_apfs_volumes(
+    apfs_plist: dict[str, Any],
+    *,
+    device_id: str | None = None,
+    volume_name: str | None = None,
+    container_ref: str | None = None,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return all matching (container, volume) pairs from `diskutil apfs list -plist`."""
+    matches: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for container in apfs_plist.get("Containers", []):
+        if container_ref and container.get("ContainerReference") != container_ref:
+            continue
+        for volume in container.get("Volumes", []):
+            if device_id and volume.get("DeviceIdentifier") == device_id:
+                matches.append((container, volume))
+            elif not device_id and volume_name and volume.get("Name") == volume_name:
+                matches.append((container, volume))
+    return matches
+
+
+def query_mbx_setting(mbx_bin: str, key: str) -> tuple[str | None, str]:
+    try:
+        proc = subprocess.run([mbx_bin, "settings", "get", key], capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        return None, (proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}")
+    return proc.stdout.strip(), ""
+
+
+def verify_mounted_apfs_volume(
+    mount_point: str,
+    *,
+    expected_container: str | None = None,
+    expected_name: str | None = None,
+    expected_device: str | None = None,
+    expected_uuid: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Verify mount_point is a distinct mounted APFS volume matching expected identity."""
+    if not os.path.exists(mount_point):
+        return None, f"{mount_point} does not exist (not mounted)"
+    if os.path.islink(mount_point) or not os.path.isdir(mount_point):
+        return None, f"{mount_point} is not a mounted directory (symlink or regular file)"
+    parent_dir = str(Path(mount_point).parent)
+    try:
+        parent_dev = os.stat(parent_dir).st_dev
+        vol_dev = os.stat(mount_point).st_dev
+    except OSError as exc:
+        return None, f"could not stat {mount_point}: {exc}"
+    if parent_dev == vol_dev:
+        return None, f"{mount_point} is a plain directory on the parent filesystem, not a mounted volume"
+
+    vol_info, err = load_plist(["diskutil", "info", "-plist", mount_point])
+    if vol_info is None:
+        return None, f"diskutil info failed for {mount_point}: {err}"
+    actual_mount = os.path.normpath(str(vol_info.get("MountPoint", "")))
+    if actual_mount != os.path.normpath(mount_point):
+        return None, f"{mount_point} is not a volume mount point (diskutil reports MountPoint={actual_mount!r})"
+    fs_type = str(vol_info.get("FilesystemType", "")).lower()
+    if fs_type != "apfs":
+        return None, f"{mount_point} filesystem is {fs_type!r}, expected 'apfs'"
+    actual_container = vol_info.get("APFSContainerReference")
+    if expected_container and actual_container != expected_container:
+        return None, (
+            f"{mount_point} belongs to APFS container {actual_container!r}, "
+            f"expected {expected_container!r} (refusing to act on a different container's volume)"
+        )
+    actual_name = vol_info.get("VolumeName")
+    if expected_name and actual_name and actual_name != expected_name:
+        return None, f"{mount_point} is mounted from volume {actual_name!r}, expected {expected_name!r}"
+    actual_device = vol_info.get("DeviceIdentifier")
+    if expected_device and actual_device != expected_device:
+        return None, f"{mount_point} is mounted from {actual_device!r}, expected {expected_device!r}"
+    actual_uuid = vol_info.get("VolumeUUID") or vol_info.get("DiskUUID")
+    if expected_uuid and actual_uuid != expected_uuid:
+        return None, f"{mount_point} has volume UUID {actual_uuid!r}, expected {expected_uuid!r}"
+    return vol_info, ""
+
+
+def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    volumes_root = os.environ.get("MBX_VOLUMES_ROOT", "/Volumes").rstrip("/") or "/Volumes"
+    chezmoi_cfg_path = Path(args.chezmoi_config) if args.chezmoi_config else default_chezmoi_config_path()
+    declared, cfg_err = load_chezmoi_mbx_config(chezmoi_cfg_path)
+
+    expected_cache_dir = args.cache_dir or declared.get("cacheDir")
+    expected_max_total = args.max_total_size or declared.get("maxTotalSize")
+    expected_min_free = args.min_free_size or declared.get("minFreeSize")
+
+    checks: list[dict[str, Any]] = []
+
+    def record(name: str, status: str, detail: str, remediation: str | None = None) -> None:
+        entry: dict[str, Any] = {"name": name, "status": status, "detail": detail}
+        if remediation:
+            entry["remediation"] = remediation
+        checks.append(entry)
+
+    if cfg_err:
+        record(
+            "chezmoi_config",
+            "fail",
+            cfg_err,
+            f"Fix [data.mbx] in {chezmoi_cfg_path} via `chezmoi edit-config`.",
+        )
+
+    # Read effective mbx settings first so we can also discover the volume when no flags/chezmoi config exist.
+    mbx_bin = find_mbx_binary()
+    eff_cache_dir: str | None = None
+    eff_max_total: str | None = None
+    eff_min_free: str | None = None
+    eff_target_root: str | None = None
+    mbx_err: str | None = None
+
+    if mbx_bin:
+        eff_cache_dir, err = query_mbx_setting(mbx_bin, "cache_dir")
+        if err:
+            mbx_err = err
+        else:
+            eff_max_total, _ = query_mbx_setting(mbx_bin, "gc.max_total_size")
+            eff_min_free, _ = query_mbx_setting(mbx_bin, "gc.min_free_size")
+            eff_target_root, _ = query_mbx_setting(mbx_bin, "target.root")
+    else:
+        mbx_err = "mbx executable not found on PATH or in mise shims"
+
+    volume: str | None = None
+    if args.volume:
+        volume = os.path.normpath(args.volume)
+    elif expected_cache_dir:
+        volume = volume_mount_from_path(expected_cache_dir, volumes_root)
+    elif eff_cache_dir:
+        volume = volume_mount_from_path(eff_cache_dir, volumes_root)
+
+    if not volume:
+        record(
+            "volume_mounted",
+            "fail",
+            "no macOS /Volumes/<Name> build volume specified or configured in [data.mbx].cacheDir or mbx cache_dir",
+            "Pass --volume /Volumes/<Name>, or set [data.mbx].cacheDir in chezmoi.toml via `chezmoi edit-config`.",
+        )
+        return _finish_check(args, volume, checks)
+
+    volume_name = Path(volume).name
+    vol_info: dict[str, Any] | None = None
+    apfs_list: dict[str, Any] | None = None
+    device_id: str | None = None
+    container_ref: str | None = None
+    mounted_ok = False
+
+    # 1. Volume mounted & separate APFS filesystem
+    if not os.path.exists(volume):
+        apfs_list, _ = load_plist(["diskutil", "apfs", "list", "-plist"])
+        matches = find_apfs_volumes(apfs_list or {}, volume_name=volume_name)
+        if len(matches) == 1 and matches[0][1].get("DeviceIdentifier"):
+            dev = matches[0][1]["DeviceIdentifier"]
+            remediation = f"Mount existing APFS volume: diskutil mount {dev}"
+            detail = f"{volume} is not mounted (APFS volume {volume_name!r} exists at {dev})"
+        elif len(matches) > 1:
+            devs = ", ".join(str(v.get("DeviceIdentifier", "?")) for _, v in matches)
+            remediation = f"Multiple APFS volumes named {volume_name!r} exist ({devs}); mount the intended device explicitly with `diskutil mount <diskNsN>`."
+            detail = f"{volume} is not mounted (ambiguous APFS volume name {volume_name!r}: {devs})"
+        else:
+            remediation = f"Create the volume: mbx-build-volume setup --volume-name {shlex.quote(volume_name)} --apply"
+            detail = f"{volume} does not exist (not mounted)"
+        record("volume_mounted", "fail", detail, remediation)
+    else:
+        vol_info, mount_err = verify_mounted_apfs_volume(volume)
+        if vol_info is None:
+            record(
+                "volume_mounted",
+                "fail",
+                mount_err,
+                f"Ensure a dedicated APFS build volume is mounted at {volume}.",
+            )
+        else:
+            device_id = vol_info.get("DeviceIdentifier")
+            container_ref = vol_info.get("APFSContainerReference")
+            mounted_ok = True
+            record(
+                "volume_mounted",
+                "pass",
+                f"{volume} mounted ({device_id}, APFS in {container_ref})",
+            )
+
+    # 2. Volume-wide Time Machine exclusion ([Excluded])
+    if not mounted_ok:
+        record(
+            "tm_excluded",
+            "fail",
+            f"cannot verify Time Machine exclusion while {volume} is not mounted",
+            f"Mount {volume}, then run: sudo tmutil addexclusion -v {shlex.quote(volume)}",
+        )
+    else:
+        try:
+            tm_proc = run_cmd(["tmutil", "isexcluded", volume])
+            tm_out = tm_proc.stdout.decode("utf-8", errors="replace").strip()
+            tm_err = tm_proc.stderr.decode("utf-8", errors="replace").strip()
+            if tm_proc.returncode != 0:
+                record(
+                    "tm_excluded",
+                    "fail",
+                    f"tmutil isexcluded failed: {tm_err or tm_out or f'exit {tm_proc.returncode}'}",
+                    f"Verify and exclude volume-wide: sudo tmutil addexclusion -v {shlex.quote(volume)}",
+                )
+            elif tm_out.startswith("[Excluded]"):
+                record("tm_excluded", "pass", f"volume-wide exclusion active ({tm_out})")
+            else:
+                record(
+                    "tm_excluded",
+                    "fail",
+                    f"volume is not excluded from Time Machine ({tm_out or 'no output'})",
+                    f"Run as root (with Full Disk Access if needed): sudo tmutil addexclusion -v {shlex.quote(volume)}",
+                )
+        except FileNotFoundError as exc:
+            record("tm_excluded", "fail", f"tmutil unavailable: {exc}")
+
+    # 3. No Time Machine snapshots on the build volume
+    if not mounted_ok:
+        record(
+            "no_tm_snapshots",
+            "fail",
+            f"cannot check APFS snapshots while {volume} is not mounted",
+        )
+    else:
+        snaps_plist, err = load_plist(["diskutil", "apfs", "listSnapshots", "-plist", volume])
+        if snaps_plist is None:
+            record("no_tm_snapshots", "fail", f"diskutil apfs listSnapshots failed: {err}")
+        else:
+            snaps = snaps_plist.get("Snapshots", [])
+            tm_snaps = [s for s in snaps if str(s.get("SnapshotName", "")).startswith("com.apple.TimeMachine.")]
+            other_snaps = [s for s in snaps if s not in tm_snaps]
+            if tm_snaps:
+                names = [str(s.get("SnapshotName", "")) for s in tm_snaps]
+                first_uuid = tm_snaps[0].get("SnapshotUUID", "<uuid>")
+                dev_label = device_id or volume
+                remediation = (
+                    f"Inspect with `diskutil apfs listSnapshots {shlex.quote(volume)}` and remove each snapshot "
+                    f"(e.g. `sudo diskutil apfs deleteSnapshot {dev_label} -uuid {first_uuid} -wait`) "
+                    f"after confirming volume-wide [Excluded]."
+                )
+                sample = f"{names[0]} .. {names[-1]}" if len(names) > 1 else names[0]
+                record(
+                    "no_tm_snapshots",
+                    "fail",
+                    f"{len(tm_snaps)} Time Machine snapshot(s) present on {volume} ({sample})",
+                    remediation,
+                )
+            elif other_snaps:
+                record(
+                    "no_tm_snapshots",
+                    "warn",
+                    f"0 Time Machine snapshots on {volume} ({len(other_snaps)} non-Time Machine snapshot(s) present)",
+                )
+            else:
+                record("no_tm_snapshots", "pass", f"0 APFS snapshots on {volume}")
+
+    # 4. Effective mbx cache_dir (and target.root)
+    if mbx_err:
+        record("mbx_cache_dir", "fail", f"could not read effective mbx settings: {mbx_err}")
+        record("mbx_budget", "fail", f"could not read effective mbx settings: {mbx_err}")
+        budget_bytes: int | None = None
+    else:
+        cache_issues: list[str] = []
+        cache_warns: list[str] = []
+        env_cache = os.environ.get("MBX_CACHE_DIR")
+        if env_cache:
+            cache_warns.append(f"MBX_CACHE_DIR env var ({env_cache}) is shadowing mbx config.toml")
+
+        if not eff_cache_dir:
+            cache_issues.append("mbx cache_dir is unset (falling back to Data volume default ~/Library/Caches/mbx)")
+        elif not is_path_within(eff_cache_dir, volume):
+            cache_issues.append(f"effective cache_dir ({eff_cache_dir}) is outside build volume {volume}")
+        elif mounted_ok:
+            anc_err = check_ancestor_on_volume(eff_cache_dir, volume, "cache_dir")
+            if anc_err:
+                cache_issues.append(anc_err)
+
+        if expected_cache_dir and eff_cache_dir and os.path.normpath(eff_cache_dir) != os.path.normpath(expected_cache_dir):
+            cache_issues.append(f"effective cache_dir ({eff_cache_dir}) differs from declared ({expected_cache_dir})")
+        if eff_target_root:
+            base_cache = eff_cache_dir or str(Path.home() / "Library/Caches/mbx")
+            resolved_target_root = (
+                os.path.normpath(os.path.expanduser(eff_target_root))
+                if os.path.isabs(os.path.expanduser(eff_target_root))
+                else os.path.normpath(os.path.join(os.path.expanduser(base_cache), eff_target_root))
+            )
+            if not is_path_within(resolved_target_root, volume):
+                cache_issues.append(
+                    f"effective target.root ({eff_target_root} -> {resolved_target_root}) is outside build volume {volume}"
+                )
+            elif mounted_ok:
+                tr_err = check_ancestor_on_volume(resolved_target_root, volume, "target.root")
+                if tr_err:
+                    cache_issues.append(tr_err)
+
+        if cache_issues:
+            target_dir = expected_cache_dir or f"{volume}/mbx"
+            record(
+                "mbx_cache_dir",
+                "fail",
+                "; ".join(cache_issues),
+                f"Set [data.mbx].cacheDir = {target_dir!r} via `chezmoi edit-config` and apply (or `mbx settings set cache_dir {shlex.quote(target_dir)}`).",
+            )
+        elif cache_warns:
+            record("mbx_cache_dir", "warn", f"{eff_cache_dir} ({'; '.join(cache_warns)})")
+        else:
+            record("mbx_cache_dir", "pass", f"effective cache_dir = {eff_cache_dir}")
+
+        # 5. Effective mbx gc.max_total_size budget
+        budget_bytes = None
+        budget_issues: list[str] = []
+        budget_warns: list[str] = []
+        env_budget = os.environ.get("MBX_GC_MAX_TOTAL_SIZE")
+        if env_budget:
+            budget_warns.append(f"MBX_GC_MAX_TOTAL_SIZE env var ({env_budget}) is shadowing mbx config.toml")
+
+        if not eff_max_total:
+            budget_issues.append("gc.max_total_size is unset (mbx falls back to its built-in default)")
+        elif eff_max_total.strip().lower() == "none":
+            budget_issues.append("gc.max_total_size is disabled ('none'); set an explicit cap below the volume quota")
+        else:
+            try:
+                budget_bytes = parse_size_bytes(eff_max_total)
+                if budget_bytes <= 0:
+                    budget_issues.append(f"gc.max_total_size ({eff_max_total}) must be > 0")
+                    budget_bytes = None
+            except ValueError as exc:
+                budget_issues.append(str(exc))
+
+        if expected_max_total and budget_bytes is not None:
+            try:
+                expected_bytes = parse_size_bytes(expected_max_total)
+                if budget_bytes != expected_bytes:
+                    budget_issues.append(
+                        f"effective gc.max_total_size ({eff_max_total}, {format_gib(budget_bytes)}) "
+                        f"differs from declared ({expected_max_total}, {format_gib(expected_bytes)})"
+                    )
+            except ValueError:
+                budget_issues.append(f"declared maxTotalSize ({expected_max_total}) is not a valid size")
+
+        if budget_issues:
+            desired = expected_max_total or "40GiB"
+            record(
+                "mbx_budget",
+                "fail",
+                "; ".join(budget_issues),
+                f"Set [data.mbx].maxTotalSize = {desired!r} via `chezmoi edit-config` and apply (or `mbx settings set gc.max_total_size {desired}`).",
+            )
+        elif budget_warns:
+            record(
+                "mbx_budget",
+                "warn",
+                f"effective gc.max_total_size = {eff_max_total} ({format_gib(budget_bytes or 0)}; {'; '.join(budget_warns)})",
+            )
+        else:
+            record(
+                "mbx_budget",
+                "pass",
+                f"effective gc.max_total_size = {eff_max_total} ({format_gib(budget_bytes or 0)})",
+            )
+
+    # 6. Budget below volume quota (+ free-space floor headroom check)
+    if not mounted_ok:
+        record("budget_below_quota", "fail", f"cannot verify volume quota while {volume} is not mounted")
+    elif budget_bytes is None:
+        record("budget_below_quota", "fail", "cannot compare budget against quota because gc.max_total_size is unset or invalid")
+    else:
+        if apfs_list is None:
+            apfs_list, err = load_plist(["diskutil", "apfs", "list", "-plist"])
+        else:
+            err = ""
+        if apfs_list is None:
+            record("budget_below_quota", "fail", f"diskutil apfs list failed: {err}")
+        else:
+            matches = find_apfs_volumes(
+                apfs_list,
+                device_id=device_id,
+                volume_name=volume_name,
+                container_ref=container_ref,
+            )
+            apfs_vol = matches[0][1] if matches else None
+            quota_bytes = int((apfs_vol or {}).get("CapacityQuota") or 0)
+            if quota_bytes <= 0:
+                record(
+                    "budget_below_quota",
+                    "fail",
+                    f"{volume} has no APFS hard quota (CapacityQuota=0); cache can grow unbounded inside the shared container",
+                    "Recreate the volume with `-quota <size>` (for example 60GiB) so the build volume is hard-capped.",
+                )
+            elif budget_bytes >= quota_bytes:
+                record(
+                    "budget_below_quota",
+                    "fail",
+                    f"mbx budget ({format_gib(budget_bytes)}) is not below volume quota ({format_gib(quota_bytes)})",
+                    f"Lower gc.max_total_size below {format_gib(quota_bytes)} (leaving headroom for gc.min_free_size).",
+                )
+            else:
+                floor_warns: list[str] = []
+                min_free_label = "default"
+                min_free_bytes: int | None = min(max(int(quota_bytes * 0.10), DEFAULT_MIN_FREE_FLOOR), DEFAULT_MIN_FREE_CEIL)
+                if eff_min_free:
+                    try:
+                        min_free_bytes = parse_min_free_size(eff_min_free)
+                        min_free_label = "disabled" if min_free_bytes is None else eff_min_free
+                    except ValueError:
+                        floor_warns.append(f"unparseable gc.min_free_size ({eff_min_free})")
+
+                if expected_min_free:
+                    try:
+                        exp_floor = parse_min_free_size(expected_min_free)
+                        if not eff_min_free:
+                            floor_warns.append(f"gc.min_free_size is unset (declared {expected_min_free})")
+                        elif min_free_bytes != exp_floor:
+                            floor_warns.append(
+                                f"effective gc.min_free_size ({eff_min_free}) differs from declared ({expected_min_free})"
+                            )
+                    except ValueError:
+                        floor_warns.append(f"declared minFreeSize ({expected_min_free}) is not a valid size")
+
+                if min_free_bytes is not None:
+                    if budget_bytes + min_free_bytes >= quota_bytes:
+                        floor_warns.append(
+                            f"budget ({format_gib(budget_bytes)}) + gc.min_free_size ({format_gib(min_free_bytes)}, {min_free_label}) "
+                            f"meets or exceeds quota ({format_gib(quota_bytes)}); mbx may prune aggressively before reaching its budget"
+                        )
+                    try:
+                        st = os.statvfs(volume)
+                        avail_bytes = st.f_bavail * st.f_frsize
+                        if avail_bytes < min_free_bytes:
+                            floor_warns.append(
+                                f"current available space ({format_gib(avail_bytes)}) is below gc.min_free_size "
+                                f"({format_gib(min_free_bytes)}); mbx GC may prune the cache to empty"
+                            )
+                    except OSError:
+                        pass
+
+                floor_desc = "disabled" if min_free_bytes is None else format_gib(min_free_bytes)
+                if floor_warns:
+                    record(
+                        "budget_below_quota",
+                        "warn",
+                        f"budget {format_gib(budget_bytes)} < quota {format_gib(quota_bytes)}, but {'; '.join(floor_warns)}",
+                    )
+                else:
+                    record(
+                        "budget_below_quota",
+                        "pass",
+                        f"budget {format_gib(budget_bytes)} < quota {format_gib(quota_bytes)} "
+                        f"(headroom {format_gib(quota_bytes - budget_bytes)}, min_free_size {floor_desc})",
+                    )
+
+    return _finish_check(args, volume, checks)
+
+
+def _finish_check(args: argparse.Namespace, volume: str | None, checks: list[dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+    failures = [c for c in checks if c["status"] == "fail"]
+    warnings = [c for c in checks if c["status"] == "warn"]
+    ok = not failures and (not args.strict or not warnings)
+    completely_clean = not failures and not warnings
+    payload = {
+        "ok": ok,
+        "volume": volume,
+        "failures": len(failures),
+        "warnings": len(warnings),
+        "checks": checks,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    elif not (args.quiet_ok and completely_clean):
+        out = sys.stderr if args.quiet_ok else sys.stdout
+        print(f"mbx build volume check ({volume or 'unconfigured'}):", file=out)
+        for c in checks:
+            tag = c["status"].upper()
+            print(f"  [{tag}] {c['name']}: {c['detail']}", file=out)
+            if c.get("remediation"):
+                print(f"         -> {c['remediation']}", file=out)
+    return (0 if ok else 1), payload
+
+
+def verify_setup_volume(
+    mount_point: str,
+    *,
+    container: str,
+    vol_name: str,
+    declared: dict[str, str],
+    cache_dir: str,
+    budget: str,
+) -> int:
+    """Verify volume-side readiness after `setup --apply` (mount, identity, quota, exclusion, writability)."""
+    apfs_list, err = load_plist(["diskutil", "apfs", "list", "-plist"])
+    if apfs_list is None:
+        print(f"  [FAIL] apfs_list: {err}", file=sys.stderr)
+        return 1
+    matches = find_apfs_volumes(apfs_list, volume_name=vol_name, container_ref=container)
+    if len(matches) != 1:
+        print(
+            f"  [FAIL] volume_identity: expected 1 APFS volume named {vol_name!r} in {container}, found {len(matches)}",
+            file=sys.stderr,
+        )
+        return 1
+    apfs_vol = matches[0][1]
+    expected_dev = apfs_vol.get("DeviceIdentifier")
+    vol_info, mount_err = verify_mounted_apfs_volume(
+        mount_point,
+        expected_container=container,
+        expected_name=vol_name,
+        expected_device=expected_dev,
+    )
+    failed = False
+    if vol_info is None:
+        print(f"  [FAIL] volume_mounted: {mount_err}", file=sys.stderr)
+        return 1
+    print(f"  [PASS] volume_mounted: {mount_point} ({expected_dev}, APFS in {container})")
+
+    quota_bytes = int(apfs_vol.get("CapacityQuota") or 0)
+    if quota_bytes <= 0:
+        print(f"  [FAIL] volume_quota: {mount_point} has no APFS hard quota (CapacityQuota=0)", file=sys.stderr)
+        failed = True
+    else:
+        print(f"  [PASS] volume_quota: {format_gib(quota_bytes)}")
+
+    tm_proc = run_cmd(["tmutil", "isexcluded", mount_point])
+    tm_out = tm_proc.stdout.decode("utf-8", errors="replace").strip()
+    if tm_proc.returncode == 0 and tm_out.startswith("[Excluded]"):
+        print(f"  [PASS] tm_excluded: {tm_out}")
+    else:
+        print(f"  [FAIL] tm_excluded: {tm_out or f'exit {tm_proc.returncode}'}", file=sys.stderr)
+        failed = True
+
+    if os.access(mount_point, os.W_OK):
+        print(f"  [PASS] writable: {mount_point} is writable by current user")
+    else:
+        print(f"  [FAIL] writable: {mount_point} is not writable by current user", file=sys.stderr)
+        failed = True
+
+    snaps_plist, snap_err = load_plist(["diskutil", "apfs", "listSnapshots", "-plist", mount_point])
+    if snaps_plist is None:
+        print(f"  [WARN] snapshots: could not list snapshots ({snap_err})")
+    else:
+        tm_snaps = [
+            s for s in snaps_plist.get("Snapshots", [])
+            if str(s.get("SnapshotName", "")).startswith("com.apple.TimeMachine.")
+        ]
+        if tm_snaps:
+            first_uuid = tm_snaps[0].get("SnapshotUUID", "<uuid>")
+            print(
+                f"  [WARN] snapshots: {len(tm_snaps)} pre-existing Time Machine snapshot(s) remain on {mount_point}; "
+                f"remove by UUID (e.g. `sudo diskutil apfs deleteSnapshot {expected_dev} -uuid {first_uuid} -wait`)."
+            )
+        else:
+            print(f"  [PASS] snapshots: 0 Time Machine snapshots on {mount_point}")
+
+    if not failed and (declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize")):
+        print("\nVolume setup is ready. Next, declare mbx settings in chezmoi (`chezmoi edit-config`):")
+        print("  [data.mbx]")
+        print(f'      cacheDir = "{cache_dir}"')
+        print(f'      maxTotalSize = "{budget}"')
+        print("Then run `chezmoi diff && chezmoi apply`, migrate stale links if switching from an older cache (`mbx-build-volume migrate-targets <roots...>`), and verify with `mbx-build-volume check`.")
+
+    return 1 if failed else 0
+
+
+def setup_build_volume(args: argparse.Namespace) -> int:
+    volumes_root = os.environ.get("MBX_VOLUMES_ROOT", "/Volumes").rstrip("/") or "/Volumes"
+    chezmoi_cfg_path = Path(args.chezmoi_config) if args.chezmoi_config else default_chezmoi_config_path()
+    declared, cfg_err = load_chezmoi_mbx_config(chezmoi_cfg_path)
+    if cfg_err:
+        print(f"error: {cfg_err}", file=sys.stderr)
+        return 1
+
+    vol_name = args.volume_name
+    if not vol_name:
+        declared_vol = volume_mount_from_path(declared.get("cacheDir", ""), volumes_root)
+        vol_name = Path(declared_vol).name if declared_vol else DEFAULT_VOLUME_NAME
+
+    try:
+        quota_bytes = parse_size_bytes(args.quota)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if quota_bytes <= 0:
+        print("error: --quota must be greater than zero", file=sys.stderr)
+        return 2
+
+    mount_point = f"{volumes_root}/{vol_name}"
+    budget = declared.get("maxTotalSize") or args.budget or "40GiB"
+    declared_cache = declared.get("cacheDir", "")
+    cache_dir = declared_cache if (declared_cache and is_path_within(declared_cache, mount_point)) else f"{mount_point}/mbx"
+
+    container = args.container
+    if not container:
+        data_info, err = load_plist(["diskutil", "info", "-plist", "/System/Volumes/Data"])
+        if data_info:
+            container = data_info.get("APFSContainerReference")
+        if not container:
+            print(f"error: could not detect startup APFS container ({err}); pass --container <diskN>", file=sys.stderr)
+            return 1
+
+    apfs_list, err = load_plist(["diskutil", "apfs", "list", "-plist"])
+    if apfs_list is None:
+        print(f"error: diskutil apfs list failed: {err}", file=sys.stderr)
+        return 1
+
+    container_matches = find_apfs_volumes(apfs_list, volume_name=vol_name, container_ref=container)
+    if len(container_matches) > 1:
+        devs = ", ".join(str(v.get("DeviceIdentifier", "?")) for _, v in container_matches)
+        print(
+            f"error: multiple APFS volumes named {vol_name!r} exist in container {container} ({devs}); resolve ambiguity first",
+            file=sys.stderr,
+        )
+        return 1
+    existing = container_matches[0][1] if container_matches else None
+    pinned_dev: str | None = existing.get("DeviceIdentifier") if existing else None
+    pinned_uuid: str | None = (
+        (existing.get("APFSVolumeUUID") or existing.get("VolumeUUID")) if existing else None
+    )
+
+    # Check whether another container has a volume with the same name.
+    other_matches = [
+        (c, v)
+        for c, v in find_apfs_volumes(apfs_list, volume_name=vol_name)
+        if c.get("ContainerReference") != container
+    ]
+
+    is_mounted_here = False
+    if os.path.lexists(mount_point):
+        vol_info, mount_err = verify_mounted_apfs_volume(
+            mount_point,
+            expected_container=container,
+            expected_name=vol_name,
+            expected_device=pinned_dev,
+            expected_uuid=pinned_uuid,
+        )
+        if vol_info is None:
+            print(
+                f"error: {mount_point} is already occupied and does not match expected APFS volume {vol_name!r} in {container}: {mount_err}",
+                file=sys.stderr,
+            )
+            return 1
+        pinned_dev = pinned_dev or vol_info.get("DeviceIdentifier")
+        pinned_uuid = pinned_uuid or vol_info.get("VolumeUUID") or vol_info.get("DiskUUID")
+        is_mounted_here = True
+    elif other_matches:
+        other_desc = ", ".join(
+            f"{v.get('DeviceIdentifier', '?')} in {c.get('ContainerReference', '?')}" for c, v in other_matches
+        )
+        print(
+            f"error: volume name {vol_name!r} already exists in another APFS container ({other_desc}); "
+            "choose a distinct --volume-name or pass --container explicitly",
+            file=sys.stderr,
+        )
+        return 1
+
+    steps: list[tuple[str, list[str] | None, str]] = []
+    if existing is None:
+        cmd = ["sudo", "diskutil", "apfs", "addVolume", container, "APFS", vol_name, "-quota", args.quota]
+        steps.append(("create_volume", cmd, f"Create APFS volume {vol_name!r} in {container} with quota {args.quota}"))
+    else:
+        dev = str(pinned_dev or vol_name)
+        existing_quota = int(existing.get("CapacityQuota") or 0)
+        if not is_mounted_here:
+            steps.append(("mount_volume", ["diskutil", "mount", dev], f"Mount existing APFS volume {vol_name!r} ({dev})"))
+        else:
+            quota_note = format_gib(existing_quota) if existing_quota > 0 else "UNSET (no hard quota!)"
+            steps.append(("volume_exists", None, f"Volume {mount_point} already mounted ({dev}, quota {quota_note})"))
+
+    excluded = False
+    if is_mounted_here:
+        tm_proc = run_cmd(["tmutil", "isexcluded", mount_point])
+        excluded = tm_proc.returncode == 0 and tm_proc.stdout.decode("utf-8", errors="replace").strip().startswith("[Excluded]")
+    if excluded:
+        steps.append(("tm_excluded", None, f"Volume-wide Time Machine exclusion already active on {mount_point}"))
+    else:
+        steps.append(
+            (
+                "exclude_volume",
+                ["sudo", "tmutil", "addexclusion", "-v", mount_point],
+                f"Exclude {mount_point} volume-wide from Time Machine (requires root; may require Full Disk Access)",
+            )
+        )
+
+    pending = [s for s in steps if s[1] is not None]
+    mode = "APPLY" if args.apply else "DRY-RUN"
+    print(f"mbx-build-volume setup ({mode}) for {mount_point}:")
+    for _, cmd, desc in steps:
+        if cmd is None:
+            print(f"  [OK]   {desc}")
+        else:
+            print(f"  [STEP] {desc}")
+            print(f"         $ {shlex.join(cmd)}")
+
+    if not args.apply:
+        if is_mounted_here:
+            snaps_plist, _ = load_plist(["diskutil", "apfs", "listSnapshots", "-plist", mount_point])
+            tm_snaps = [
+                s for s in (snaps_plist or {}).get("Snapshots", [])
+                if str(s.get("SnapshotName", "")).startswith("com.apple.TimeMachine.")
+            ]
+            if tm_snaps:
+                dev_label = str(pinned_dev or mount_point)
+                print(f"\nNote: {len(tm_snaps)} existing Time Machine snapshot(s) remain on {mount_point}.")
+                print(
+                    f"Inspect with `diskutil apfs listSnapshots {shlex.quote(mount_point)}` and delete by UUID "
+                    f"(e.g. `sudo diskutil apfs deleteSnapshot {dev_label} -uuid <uuid> -wait`)."
+                )
+        if declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize"):
+            print("\nNext, declare the volume in chezmoi (`chezmoi edit-config`):")
+            print("  [data.mbx]")
+            print(f'      cacheDir = "{cache_dir}"')
+            print(f'      maxTotalSize = "{budget}"')
+            print("Then run `chezmoi diff && chezmoi apply`, migrate stale links with `mbx-build-volume migrate-targets <roots...>`, and verify with `mbx-build-volume check`.")
+        if pending:
+            print("\nRe-run with `--apply` to execute the pending volume/exclusion steps interactively.")
+        else:
+            print("\nNo volume creation or Time Machine exclusion steps are pending.")
+        return 0
+
+    for step_name, cmd, _ in steps:
+        if cmd is None:
+            continue
+        if step_name == "exclude_volume":
+            # Warm sudo credentials BEFORE identity verification so any interactive
+            # password prompt cannot open a window for the mount to be swapped.
+            if cmd[0] == "sudo":
+                auth = subprocess.run(["sudo", "-v"])
+                if auth.returncode != 0:
+                    print(f"error: sudo authentication failed with exit status {auth.returncode}", file=sys.stderr)
+                    return auth.returncode
+            post_apfs, post_err = load_plist(["diskutil", "apfs", "list", "-plist"])
+            if post_apfs is None:
+                print(f"error: could not re-verify APFS volume before Time Machine exclusion: {post_err}", file=sys.stderr)
+                return 1
+            post_matches = find_apfs_volumes(post_apfs, volume_name=vol_name, container_ref=container)
+            if len(post_matches) != 1:
+                print(
+                    f"error: expected 1 APFS volume named {vol_name!r} in {container} before exclusion, found {len(post_matches)}",
+                    file=sys.stderr,
+                )
+                return 1
+            post_vol = post_matches[0][1]
+            post_dev = post_vol.get("DeviceIdentifier")
+            post_uuid = post_vol.get("APFSVolumeUUID") or post_vol.get("VolumeUUID")
+            if not pinned_dev:
+                print(
+                    f"error: refusing to exclude {mount_point}; volume identity was not pinned before exclusion",
+                    file=sys.stderr,
+                )
+                return 1
+            if post_dev != pinned_dev:
+                print(
+                    f"error: refusing to exclude {mount_point}; APFS device changed from {pinned_dev!r} to {post_dev!r}",
+                    file=sys.stderr,
+                )
+                return 1
+            if pinned_uuid and post_uuid and post_uuid != pinned_uuid:
+                print(
+                    f"error: refusing to exclude {mount_point}; APFS volume UUID changed from {pinned_uuid!r} to {post_uuid!r}",
+                    file=sys.stderr,
+                )
+                return 1
+            vol_info, mount_err = verify_mounted_apfs_volume(
+                mount_point,
+                expected_container=container,
+                expected_name=vol_name,
+                expected_device=pinned_dev,
+                expected_uuid=pinned_uuid,
+            )
+            if vol_info is None:
+                print(
+                    f"error: refusing to run tmutil addexclusion -v because {mount_point} failed identity verification: {mount_err}",
+                    file=sys.stderr,
+                )
+                return 1
+
+        print(f"\nRunning ({step_name}): {shlex.join(cmd)}")
+        proc = subprocess.run(cmd)
+        if proc.returncode != 0:
+            print(f"error: step {step_name!r} failed with exit status {proc.returncode}", file=sys.stderr)
+            return proc.returncode
+
+        if step_name == "create_volume":
+            # Pin the newly created volume's device and UUID immediately; fail closed if lookup fails.
+            created_apfs, created_err = load_plist(["diskutil", "apfs", "list", "-plist"])
+            if created_apfs is None:
+                print(
+                    f"error: could not identify newly created APFS volume {vol_name!r} in {container}: {created_err}",
+                    file=sys.stderr,
+                )
+                return 1
+            created_matches = find_apfs_volumes(created_apfs, volume_name=vol_name, container_ref=container)
+            if len(created_matches) != 1 or not created_matches[0][1].get("DeviceIdentifier"):
+                print(
+                    f"error: expected 1 newly created APFS volume named {vol_name!r} in {container}, found {len(created_matches)}",
+                    file=sys.stderr,
+                )
+                return 1
+            pinned_dev = created_matches[0][1].get("DeviceIdentifier")
+            pinned_uuid = created_matches[0][1].get("APFSVolumeUUID") or created_matches[0][1].get("VolumeUUID")
+
+    print("\nVerifying volume readiness...")
+    return verify_setup_volume(
+        mount_point,
+        container=container,
+        vol_name=vol_name,
+        declared=declared,
+        cache_dir=cache_dir,
+        budget=budget,
+    )
+
+
+def active_rust_build_processes() -> tuple[list[str], str | None]:
+    """Return (matching_process_lines, error). Fails closed on query failure."""
+    try:
+        proc = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True)
+    except OSError as exc:
+        return [], f"could not query active processes via ps: {exc}"
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"exit status {proc.returncode}"
+        return [], f"ps failed while checking active builds: {err}"
+
+    matches: list[str] = []
+    my_pid = str(os.getpid())
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        pid, comm = parts[0], parts[1].strip()
+        if pid == my_pid:
+            continue
+        if os.path.basename(comm) in _RUST_BUILD_PROCS:
+            matches.append(f"{pid} {comm}")
+    return matches, None
+
+
+def _active_mbx_target_roots() -> tuple[list[str], str | None]:
+    """Resolve active mbx cache_dir and managed target.root; fail closed if unknown."""
+    mbx_bin = find_mbx_binary()
+    if not mbx_bin:
+        return [], "mbx executable not found on PATH or in mise shims"
+    active_cache, cache_err = query_mbx_setting(mbx_bin, "cache_dir")
+    if cache_err:
+        return [], f"could not read mbx cache_dir: {cache_err}"
+    active_target_root, target_err = query_mbx_setting(mbx_bin, "target.root")
+    if target_err:
+        return [], f"could not read mbx target.root: {target_err}"
+
+    eff_cache = os.path.normpath(
+        os.path.expanduser(active_cache if active_cache else str(Path.home() / "Library/Caches/mbx"))
+    )
+    if active_target_root:
+        expanded_tr = os.path.expanduser(active_target_root)
+        eff_target = (
+            os.path.normpath(expanded_tr)
+            if os.path.isabs(expanded_tr)
+            else os.path.normpath(os.path.join(eff_cache, expanded_tr))
+        )
+    else:
+        eff_target = os.path.normpath(os.path.join(eff_cache, "targets"))
+    return [eff_cache, eff_target], None
+
+
+def _inspect_target_link(link: Path, old_cache: str) -> tuple[str, str] | None:
+    """Return (state, resolved_dest) if link points under old_cache, else None.
+
+    state is one of 'dangling', 'live', or 'unknown (...)' (permission/IO/race).
+    Re-reads the symlink after stat so a target retargeted between readlink and stat
+    is never classified as dangling.
+    """
+    try:
+        raw_dest = os.readlink(link)
+    except OSError:
+        return None
+    resolved_dest = os.path.normpath(os.path.join(str(link.parent), raw_dest))
+    if not is_path_within(resolved_dest, old_cache):
+        return None
+    try:
+        os.stat(link)
+        state = "live"
+    except (FileNotFoundError, NotADirectoryError):
+        state = "dangling"
+    except OSError as exc:
+        return f"unknown ({exc})", resolved_dest
+    try:
+        raw_after = os.readlink(link)
+    except OSError as exc:
+        return f"unknown ({exc})", resolved_dest
+    if raw_after != raw_dest:
+        return "unknown (symlink target changed during inspection)", resolved_dest
+    return state, resolved_dest
+
+
+def migrate_targets(args: argparse.Namespace) -> int:
+    old_cache = os.path.normpath(os.path.expanduser(args.old_cache))
+    if not os.path.isabs(old_cache):
+        print(f"error: --old-cache must be an absolute path (got {args.old_cache!r})", file=sys.stderr)
+        return 2
+
+    # Safety check: fail closed if active mbx cache/target.root cannot be determined or overlaps old_cache.
+    if not args.force:
+        active_roots, active_err = _active_mbx_target_roots()
+        if active_err:
+            print(
+                f"error: could not verify active mbx cache/target root ({active_err}); "
+                "install/configure mbx first or pass --force.",
+                file=sys.stderr,
+            )
+            return 1
+        for active_path in active_roots:
+            if paths_overlap(old_cache, active_path):
+                print(
+                    f"error: --old-cache ({old_cache}) overlaps active mbx path ({active_path}); "
+                    "switch cache_dir/target.root first or pass --force.",
+                    file=sys.stderr,
+                )
+                return 1
+
+    dangling: list[tuple[Path, str]] = []
+    live: list[tuple[Path, str]] = []
+    unknown: list[tuple[Path, str, str]] = []
+
+    def classify(full: Path) -> None:
+        info = _inspect_target_link(full, old_cache)
+        if info is None:
+            return
+        state, dest = info
+        if state == "dangling":
+            dangling.append((full, dest))
+        elif state == "live":
+            live.append((full, dest))
+        else:
+            unknown.append((full, dest, state))
+
+    for raw_root in args.roots:
+        root = Path(os.path.expanduser(raw_root))
+        if not root.exists():
+            print(f"warning: root does not exist, skipping: {root}", file=sys.stderr)
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            kept_dirs = []
+            for d in dirnames:
+                if d in _PRUNE_DIRS:
+                    continue
+                full = Path(dirpath) / d
+                if d == "target":
+                    if full.is_symlink():
+                        classify(full)
+                    continue
+                if full.is_symlink():
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
+
+            for f in filenames:
+                if f != "target":
+                    continue
+                full = Path(dirpath) / f
+                if full.is_symlink():
+                    classify(full)
+
+    dangling.sort(key=lambda item: str(item[0]))
+    live.sort(key=lambda item: str(item[0]))
+    unknown.sort(key=lambda item: str(item[0]))
+
+    mode = "APPLY" if args.apply else "DRY-RUN"
+    print(f"mbx-build-volume migrate-targets ({mode}) old_cache={old_cache}")
+    print(f"  dangling target symlinks (break Cargo in mbx 1.30.0): {len(dangling)}")
+    for link, dest in dangling:
+        print(f"    [DANGLING] {link} -> {dest}")
+    print(f"  live target symlinks (old dir still exists; mbx moves on next build): {len(live)}")
+    for link, dest in live:
+        print(f"    [LIVE]     {link} -> {dest}")
+    if unknown:
+        print(f"  unknown target symlinks (stat error; never unlinked automatically): {len(unknown)}")
+        for link, dest, reason in unknown:
+            print(f"    [UNKNOWN]  {link} -> {dest} ({reason})")
+
+    to_remove = list(dangling) + (list(live) if args.include_live else [])
+    if not to_remove:
+        print("Nothing to remove.")
+        return 0
+
+    if not args.apply:
+        print("\nDry run only; no links removed. Re-run with `--apply` to unlink dangling links (add `--include-live` for live ones).")
+        return 0
+
+    if not args.force:
+        active, proc_err = active_rust_build_processes()
+        if proc_err:
+            print(f"error: {proc_err}; pass --force to override", file=sys.stderr)
+            return 1
+        if active:
+            print("error: active Rust/mbx build processes detected; wait until builds are idle or pass --force:", file=sys.stderr)
+            for proc_line in active[:10]:
+                print(f"  {proc_line}", file=sys.stderr)
+            return 1
+
+    removed = 0
+    skipped = 0
+    for link, _ in to_remove:
+        # Re-read and re-classify immediately before unlinking to prevent TOCTOU removal
+        # of a link that became live, retargeted outside old_cache, or became unreadable.
+        if not link.is_symlink():
+            skipped += 1
+            continue
+        current = _inspect_target_link(link, old_cache)
+        if current is None:
+            print(f"warning: skipping {link} (no longer points under {old_cache})", file=sys.stderr)
+            skipped += 1
+            continue
+        cur_state, _ = current
+        if cur_state == "dangling" or (cur_state == "live" and args.include_live):
+            link.unlink()
+            removed += 1
+        else:
+            print(f"warning: skipping {link} (state changed to {cur_state})", file=sys.stderr)
+            skipped += 1
+    print(f"Removed {removed} target symlink(s)" + (f" (skipped {skipped} changed/unreadable)." if skipped else "."))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mbx-build-volume",
+        description="Check, set up, and migrate a dedicated macOS APFS volume for mbx Rust builds.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_check = sub.add_parser("check", help="Read-only drift and health check (never runs sudo or modifies state).")
+    p_check.add_argument("--volume", help="Build volume mount point (default: derived from [data.mbx].cacheDir or mbx cache_dir).")
+    p_check.add_argument("--cache-dir", help="Expected mbx cache_dir (overrides [data.mbx].cacheDir).")
+    p_check.add_argument("--max-total-size", help="Expected mbx gc.max_total_size (overrides [data.mbx].maxTotalSize).")
+    p_check.add_argument("--min-free-size", help="Expected mbx gc.min_free_size (overrides [data.mbx].minFreeSize).")
+    p_check.add_argument("--chezmoi-config", help="Path to chezmoi.toml (default: ~/.config/chezmoi/chezmoi.toml).")
+    p_check.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    p_check.add_argument("--quiet-ok", action="store_true", help="Print nothing when clean (0 failures and 0 warnings); print report to stderr otherwise.")
+    p_check.add_argument("--strict", action="store_true", help="Treat warnings as failures.")
+
+    p_setup = sub.add_parser("setup", help="Idempotent volume creation and volume-wide Time Machine exclusion (dry-run by default).")
+    p_setup.add_argument("--volume-name", help=f"APFS volume name under /Volumes (default: from [data.mbx].cacheDir or {DEFAULT_VOLUME_NAME}).")
+    p_setup.add_argument("--quota", default="60GiB", help="Hard APFS volume quota (default: 60GiB).")
+    p_setup.add_argument("--budget", default="40GiB", help="Suggested mbx gc.max_total_size for chezmoi.toml snippet (default: 40GiB).")
+    p_setup.add_argument("--container", help="Target APFS container reference (default: startup Data volume's container).")
+    p_setup.add_argument("--chezmoi-config", help="Path to chezmoi.toml.")
+    p_setup.add_argument("--apply", action="store_true", help="Execute pending volume/exclusion steps interactively (may prompt for sudo).")
+
+    p_mig = sub.add_parser(
+        "migrate-targets",
+        help="Find or clean stale `target` symlinks pointing into an old mbx cache after changing cache_dir (dry-run by default).",
+    )
+    p_mig.add_argument("roots", nargs="+", help="Workspace root directories to scan.")
+    p_mig.add_argument(
+        "--old-cache",
+        default=str(Path.home() / "Library/Caches/mbx/targets"),
+        help="Old mbx managed target root prefix (default: ~/Library/Caches/mbx/targets).",
+    )
+    p_mig.add_argument("--apply", action="store_true", help="Unlink verified dangling target symlinks pointing under --old-cache.")
+    p_mig.add_argument("--include-live", action="store_true", help="With --apply, also unlink live symlinks into --old-cache.")
+    p_mig.add_argument("--force", action="store_true", help="Skip active-build and active-cache overlap guards.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "check":
+        rc, _ = check_build_volume(args)
+        return rc
+    if args.command == "setup":
+        return setup_build_volume(args)
+    if args.command == "migrate-targets":
+        return migrate_targets(args)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

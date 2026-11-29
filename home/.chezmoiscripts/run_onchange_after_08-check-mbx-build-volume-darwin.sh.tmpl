@@ -1,0 +1,34 @@
+{{- $mbx := index . "mbx" | default dict -}}
+{{- $cacheDir := get $mbx "cacheDir" | default "" -}}
+{{- if and .bootstrap .modules.tools (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64") (hasPrefix "/Volumes/" $cacheDir) -}}
+#!/bin/bash
+set -euo pipefail
+
+# Read-only drift check when a macOS mbx build volume is declared under [data.mbx].
+# Never prompts for sudo or modifies disk/Time Machine state.
+# mbx-config: {{ $mbx | toJson | sha256sum }}
+# helper: {{ include "dot_local/bin/executable_mbx-build-volume" | sha256sum }}
+
+checker="$HOME/.local/bin/mbx-build-volume"
+if [ ! -x "$checker" ]; then
+  echo "mbx-build-volume: checker not found at $checker" >&2
+  exit 0
+fi
+
+# Pass declared expectations explicitly so the check matches the current apply even
+# when chezmoi was invoked with a non-default config file path.
+args=(check --quiet-ok --cache-dir '{{ replace "'" "'\"'\"'" $cacheDir }}')
+{{- $maxTotalSize := get $mbx "maxTotalSize" | default "" }}
+{{- if ne $maxTotalSize "" }}
+args+=(--max-total-size '{{ replace "'" "'\"'\"'" $maxTotalSize }}')
+{{- end }}
+{{- $minFreeSize := get $mbx "minFreeSize" | default "" }}
+{{- if ne $minFreeSize "" }}
+args+=(--min-free-size '{{ replace "'" "'\"'\"'" $minFreeSize }}')
+{{- end }}
+
+if ! "$checker" "${args[@]}"; then
+  echo "mbx-build-volume: build volume setup is incomplete or has drifted (non-blocking; no sudo run during apply)." >&2
+  echo "mbx-build-volume: run 'mbx-build-volume setup' to preview remaining steps, or 'mbx-build-volume check' for details." >&2
+fi
+{{- end }}

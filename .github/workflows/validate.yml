@@ -128,13 +128,14 @@ jobs:
           "$(mise which gh)" extension list | grep -q github/gh-stack
           if [ "$(uname -s)" = "Darwin" ]; then
             test -x "$HOME/.local/bin/hidden-display"
+            test -x "$HOME/.local/bin/mbx-build-volume"
             test -x "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             test "$(zsh -c 'command -v cargo')" = "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             if "$HOME/.local/bin/hidden-display" status; then
               echo "expected hidden-display status to fail before ensure" >&2
               exit 1
             fi
-            python3 -m unittest -v tests.test_hidden_display
+            python3 -m unittest -v tests.test_hidden_display tests.test_mbx_build_volume tests.skills.test_apfs_extent_union
           else
             test -f "$LOCALAPPDATA/mise/command-wrappers/bin/cargo.exe" || test -f "$LOCALAPPDATA/mise/command-wrappers/bin/cargo.cmd"
           fi

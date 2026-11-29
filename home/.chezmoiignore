@@ -2,6 +2,9 @@
 {{- fail "Run chezmoi init to initialize profile and module choices before applying this repo." -}}
 {{- end -}}
 {{- includeTemplate "validate-modules.tmpl" (dict "profile" .profile "modules" .modules "os" .chezmoi.os "knownModules" .dotfiles.profiles.standalone) -}}
+{{- $mbx := dict -}}
+{{- if hasKey . "mbx" -}}{{- $mbx = index . "mbx" -}}{{- end -}}
+{{- includeTemplate "validate-mbx.tmpl" (dict "mbx" $mbx "os" .chezmoi.os "destDir" .chezmoi.destDir "homeDir" .chezmoi.homeDir) -}}
 # Repository tooling lives outside home/; ignore only unmanaged targets here.
 .DS_Store
 **/.DS_Store
@@ -37,8 +40,12 @@
 {{ if not $hasConfigTargets }}
 .config
 {{ end }}
-{{- $hasLocalBin := and .modules.runtimes (eq .chezmoi.os "windows") -}}
+{{- $hasMbx := and .modules.tools (not (and (eq .chezmoi.os "darwin") (ne .chezmoi.arch "arm64"))) -}}
+{{- $hasMbxConfig := and $hasMbx (gt (len $mbx) 0) -}}
+{{- $hasMbxVolumeGuard := and $hasMbxConfig (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64") (hasPrefix "/Volumes/" (get $mbx "cacheDir" | default "")) -}}
+{{- $hasLocalBin := or (and .modules.runtimes (eq .chezmoi.os "windows")) (and $hasMbx (eq .chezmoi.os "darwin") (eq .chezmoi.arch "arm64")) -}}
 {{- $hasLocalShare := and .modules.tools (eq .chezmoi.os "darwin") -}}
+{{- $hasAppData := and (eq .chezmoi.os "windows") (or .modules.terminal $hasMbxConfig) -}}
 {{ if not $hasLocalBin }}
 .local/bin
 {{ end -}}
@@ -48,7 +55,23 @@
 {{ if not (or $hasLocalBin $hasLocalShare) }}
 .local
 {{ end }}
+{{ if not $hasAppData }}
+AppData
+{{ end -}}
+{{ if not $hasMbxConfig }}
+Library
+Library/**
+.config/mbx
+.config/mbx/**
+AppData/Roaming
+AppData/Roaming/**
+{{ end -}}
+{{ if not $hasMbxVolumeGuard }}
+.local/share/mbx
+.local/share/mbx/**
+{{ end -}}
 {{- /* mr-boxington publishes macOS binaries for Apple Silicon only. */ -}}
 {{ if and (eq .chezmoi.os "darwin") (ne .chezmoi.arch "arm64") }}
 .config/mise/conf.d/mbx.toml
+.local/bin/mbx-build-volume
 {{ end }}

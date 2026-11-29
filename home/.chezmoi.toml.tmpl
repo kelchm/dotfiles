@@ -7,6 +7,9 @@
 {{- $repo := fromToml (include ".chezmoidata.toml") -}}
 {{- $modules := mergeOverwrite (deepCopy (index $repo.dotfiles.profiles $profile)) (index . "modules" | default dict) -}}
 {{- includeTemplate "validate-modules.tmpl" (dict "profile" $profile "modules" $modules "os" .chezmoi.os "knownModules" $repo.dotfiles.profiles.standalone) -}}
+{{- $mbx := dict -}}
+{{- if hasKey . "mbx" -}}{{- $mbx = index . "mbx" -}}{{- end -}}
+{{- includeTemplate "validate-mbx.tmpl" (dict "mbx" $mbx "os" .chezmoi.os "destDir" .chezmoi.destDir "homeDir" .chezmoi.homeDir) -}}
 {{- $signingMethod := promptChoiceOnce . "signingMethod" "Git signing method" (list "ssh" "gpg" "none") "none" -}}
 {{- $sshAgent := index . "sshAgent" | default (ternary "1password" "system" (eq $signingMethod "ssh")) -}}
 {{- if not (has $sshAgent (list "1password" "system")) -}}
@@ -27,3 +30,8 @@ sourceDir = {{ .chezmoi.workingTree | quote }}
 [data.modules]
 {{ range $key, $value := $modules }}    {{ $key }} = {{ $value }}
 {{ end }}
+{{- if gt (len $mbx) 0 }}
+[data.mbx]
+{{ range $key := (keys $mbx | sortAlpha) }}    {{ $key }} = {{ index $mbx $key | quote }}
+{{ end }}
+{{- end }}

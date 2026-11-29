@@ -1,0 +1,3 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Merge declared [data.mbx] keys into mbx's Linux config.toml; keep unrelated settings. */ -}}
+{{- includeTemplate "mbx-config.toml" . -}}

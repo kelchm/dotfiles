@@ -4,7 +4,7 @@ set -euo pipefail
 
 # hash: {{ includeTemplate "mise/config.toml" . | sha256sum }}
 {{- if not (and (eq .chezmoi.os "darwin") (ne .chezmoi.arch "arm64")) }}
-# mbx: {{ .dotfiles.pins.mrBoxington }} {{ include "dot_config/mise/conf.d/mbx.toml.tmpl" | sha256sum }}
+# mbx: {{ .dotfiles.pins.mrBoxington }} {{ includeTemplate "mise/mbx.toml" . | sha256sum }}
 {{- end }}
 
 if ! command -v mise >/dev/null 2>&1; then

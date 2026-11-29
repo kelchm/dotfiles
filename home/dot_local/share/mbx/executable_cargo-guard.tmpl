@@ -1,0 +1,304 @@
+#!/bin/sh
+# Guard macOS Cargo runs against an unmounted volume, shadow directory, or
+# symlink/config drift that would send mbx build output onto the Data volume.
+# Deployed only when [data.mbx].cacheDir points under /Volumes/<Name>.
+set -eu
+
+find_mbx() {
+  if command -v mbx >/dev/null 2>&1; then
+    command -v mbx
+    return 0
+  fi
+  mise_data="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
+  if [ -x "${mise_data}/shims/mbx" ]; then
+    printf '%s\n' "${mise_data}/shims/mbx"
+    return 0
+  fi
+  for mise_bin in "$(command -v mise 2>/dev/null || true)" /opt/homebrew/bin/mise /usr/local/bin/mise; do
+    if [ -n "$mise_bin" ] && [ -x "$mise_bin" ]; then
+      resolved=$("$mise_bin" which mbx 2>/dev/null || true)
+      if [ -n "$resolved" ] && [ -x "$resolved" ]; then
+        printf '%s\n' "$resolved"
+        return 0
+      fi
+    fi
+  done
+  printf 'mbx: executable not found on PATH or in %s/shims/mbx\n' "$mise_data" >&2
+  exit 127
+}
+
+extract_toml_string() {
+  val="${1#*=}"
+  val="${val#"${val%%[![:space:]]*}"}"
+  case "$val" in
+    \"*\"*)
+      val="${val#\"}"
+      val="${val%%\"*}"
+      printf '%s\n' "$val"
+      return 0
+      ;;
+    \'*\'*)
+      val="${val#\'}"
+      val="${val%%\'*}"
+      printf '%s\n' "$val"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+read_config_cache_dir() {
+  cfg="${HOME}/Library/Application Support/mbx/config.toml"
+  [ -f "$cfg" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "$trimmed" in
+      ""|\#*) continue ;;
+      \[*) break ;;
+      cache_dir[[:space:]]*=*|cache_dir=*)
+        if extract_toml_string "$trimmed"; then
+          return 0
+        fi
+        ;;
+    esac
+  done < "$cfg"
+}
+
+read_config_target_root() {
+  cfg="${HOME}/Library/Application Support/mbx/config.toml"
+  [ -f "$cfg" ] || return 0
+  section=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "$trimmed" in
+      ""|\#*) continue ;;
+      \[*)
+        hdr="${trimmed%%\#*}"
+        hdr="${hdr%"${hdr##*[![:space:]]}"}"
+        section="$hdr"
+        continue
+        ;;
+    esac
+    if [ -z "$section" ]; then
+      case "$trimmed" in
+        target.root[[:space:]]*=*|target.root=*)
+          if extract_toml_string "$trimmed"; then
+            return 0
+          fi
+          ;;
+      esac
+    elif [ "$section" = "[target]" ]; then
+      case "$trimmed" in
+        root[[:space:]]*=*|root=*)
+          if extract_toml_string "$trimmed"; then
+            return 0
+          fi
+          ;;
+      esac
+    fi
+  done < "$cfg"
+}
+
+check_path_on_volume() {
+  target_path="$1"
+  vol="$2"
+  vol_dev="$3"
+  label="$4"
+
+  probe="$target_path"
+  while [ "$probe" != "/" ] && [ "${probe%/}" != "$probe" ]; do
+    probe="${probe%/}"
+  done
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ] && [ "$probe" != "$vol" ] && [ "$probe" != "/" ]; do
+    probe="${probe%/*}"
+    [ -n "$probe" ] || probe="/"
+  done
+  if [ -L "$probe" ] && [ ! -e "$probe" ]; then
+    printf 'mbx: %s contains a broken symlink at %s (%s=%s).\n' "$label" "$probe" "$label" "$target_path" >&2
+    printf 'Check setup with `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+    exit 1
+  fi
+  probe_dev=$(stat -L -f '%d' -- "$probe" 2>/dev/null || true)
+  if [ -z "$probe_dev" ] || [ "$probe_dev" != "$vol_dev" ]; then
+    printf 'mbx: %s (%s) resolves outside mounted volume %s (at %s).\n' "$label" "$target_path" "$vol" "$probe" >&2
+    printf 'Refusing to write build output onto another filesystem.\n' >&2
+    printf 'Check setup with `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+    exit 1
+  fi
+}
+
+mbx_bin=$(find_mbx)
+
+# Match mbx's own MBX_DISABLE semantics: any set value other than 0/false bypasses mbx.
+if [ "${MBX_DISABLE+set}" = "set" ]; then
+  case "$MBX_DISABLE" in
+    0|[Ff][Aa][Ll][Ss][Ee]) ;;
+    *) exec "$mbx_bin" "$@" ;;
+  esac
+fi
+
+# Pass through non-building Cargo queries (matching pinned mbx shim rules):
+# global flags/toolchain before the subcommand, help/version queries, read-only
+# metadata/formatting/clean commands, `cargo <subcmd> --help`, and `cargo install --list`.
+sub=""
+skip_next=0
+want_passthrough=0
+after_sep=0
+first_arg=1
+for arg in "$@"; do
+  if [ "$first_arg" -eq 1 ]; then
+    first_arg=0
+    case "$arg" in
+      +*) continue ;;
+    esac
+  fi
+  if [ "$after_sep" -eq 1 ]; then
+    break
+  fi
+  if [ "$skip_next" -eq 1 ]; then
+    skip_next=0
+    continue
+  fi
+  if [ -z "$sub" ]; then
+    case "$arg" in
+      --) after_sep=1; break ;;
+      --version|-V|--help|-h|--list) want_passthrough=1; break ;;
+      --color|--config|--directory|-C|-Z|--explain) skip_next=1; continue ;;
+      --color=*|--config=*|--directory=*|-C*|-Z*|--explain=*) continue ;;
+      -*) continue ;;
+      *) sub="$arg" ;;
+    esac
+  else
+    case "$arg" in
+      --) after_sep=1; break ;;
+      --help|-h) want_passthrough=1; break ;;
+      --list)
+        if [ "$sub" = "install" ]; then
+          want_passthrough=1
+          break
+        fi
+        ;;
+    esac
+  fi
+done
+
+if [ "$want_passthrough" -eq 1 ] || [ -z "$sub" ]; then
+  exec "$mbx_bin" "$@"
+fi
+case "$sub" in
+  help|version|metadata|locate-project|pkgid|read-manifest|verify-project|search|info|owner|login|logout|yank|clean|fmt)
+    exec "$mbx_bin" "$@"
+    ;;
+esac
+
+default_cache_dir='{{ replace "'" "'\"'\"'" (get (index . "mbx" | default dict) "cacheDir" | default "") }}'
+volumes_root="${MBX_VOLUMES_ROOT:-/Volumes}"
+volumes_root="${volumes_root%/}"
+
+if [ "${MBX_CACHE_DIR+set}" = "set" ]; then
+  if [ -z "$MBX_CACHE_DIR" ]; then
+    printf 'mbx: MBX_CACHE_DIR is set to an empty string; refusing to write build output relative to the working directory.\n' >&2
+    printf 'Unset MBX_CACHE_DIR or set it to a path on the build volume.\n' >&2
+    exit 1
+  fi
+  cache_dir="$MBX_CACHE_DIR"
+else
+  cfg_cache_dir=$(read_config_cache_dir)
+  if [ -z "$cfg_cache_dir" ]; then
+    printf 'mbx: config.toml has no cache_dir (declared build volume is %s); mbx would fall back to the Data volume.\n' "$default_cache_dir" >&2
+    printf 'Run `chezmoi apply` or `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+    exit 1
+  fi
+  cache_dir="$cfg_cache_dir"
+  norm_cfg="$cfg_cache_dir"
+  if [ "$volumes_root" = "/Volumes" ]; then
+    case "$norm_cfg" in
+      /[Vv][Oo][Ll][Uu][Mm][Ee][Ss]/*) norm_cfg="/Volumes/${norm_cfg#/*/}" ;;
+    esac
+  fi
+  case "$norm_cfg" in
+    "${volumes_root}"/*) ;;
+    *)
+      printf 'mbx: config.toml cache_dir (%s) drifted off the declared build volume (%s).\n' "$cfg_cache_dir" "$default_cache_dir" >&2
+      printf 'Refusing to write build output onto the snapshotted Data volume.\n' >&2
+      printf 'Run `chezmoi apply` or `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
+# Reject non-canonical path spellings (`//`, `/./`, `/../`) that could evade volume extraction.
+case "$cache_dir" in
+  *//*|*/./*|*/../*|*/.|*/..)
+    printf 'mbx: non-canonical cache_dir (%s); refusing to guess its target volume.\n' "$cache_dir" >&2
+    printf 'Use a canonical path without duplicate slashes or dot segments.\n' >&2
+    exit 1
+    ;;
+esac
+
+# Normalize macOS case-insensitive `/volumes/...` when MBX_VOLUMES_ROOT is default `/Volumes`.
+norm_cache_dir="$cache_dir"
+if [ "$volumes_root" = "/Volumes" ]; then
+  case "$norm_cache_dir" in
+    /[Vv][Oo][Ll][Uu][Mm][Ee][Ss]/*)
+      norm_cache_dir="/Volumes/${norm_cache_dir#/*/}"
+      ;;
+  esac
+fi
+
+case "$norm_cache_dir" in
+  "${volumes_root}"/*)
+    rest="${norm_cache_dir#"${volumes_root}"/}"
+    vol_name="${rest%%/*}"
+    if [ -z "$vol_name" ]; then
+      printf 'mbx: cache_dir (%s) does not name a volume under %s.\n' "$cache_dir" "$volumes_root" >&2
+      exit 1
+    fi
+    vol="${volumes_root}/${vol_name}"
+    if [ ! -d "$vol" ] || [ -L "$vol" ]; then
+      printf 'mbx: build cache volume %s is not mounted (cache_dir=%s).\n' "$vol" "$cache_dir" >&2
+      printf 'Mount it with: diskutil mount "%s"\n' "$vol_name" >&2
+      printf 'Check setup with `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+      exit 1
+    fi
+    nl='
+'
+    devs=$(stat -f '%d' -- "$volumes_root" "$vol" 2>/dev/null || true)
+    parent_dev="${devs%%"$nl"*}"
+    vol_dev="${devs#*"$nl"}"
+    if [ -z "$parent_dev" ] || [ -z "$vol_dev" ] || [ "$parent_dev" = "$vol_dev" ]; then
+      printf 'mbx: %s is a directory on the parent filesystem, not a mounted volume (cache_dir=%s).\n' "$vol" "$cache_dir" >&2
+      printf 'Refusing to write build output to the snapshotted Data volume.\n' >&2
+      printf 'Check setup with `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
+      exit 1
+    fi
+
+    check_path_on_volume "$norm_cache_dir" "$vol" "$vol_dev" "cache_dir"
+
+    # Also verify effective target.root (from MBX_TARGET_ROOT or config.toml) stays on the same volume.
+    if [ "${MBX_TARGET_ROOT+set}" = "set" ]; then
+      if [ -z "$MBX_TARGET_ROOT" ]; then
+        printf 'mbx: MBX_TARGET_ROOT is set to an empty string; refusing to write managed targets relative to cwd.\n' >&2
+        exit 1
+      fi
+      eff_target_root="$MBX_TARGET_ROOT"
+      target_label="MBX_TARGET_ROOT"
+    else
+      eff_target_root=$(read_config_target_root)
+      target_label="target.root"
+    fi
+    if [ -n "$eff_target_root" ]; then
+      case "$eff_target_root" in
+        *//*|*/./*|*/../*|*/.|*/..)
+          printf 'mbx: non-canonical %s (%s); refusing to guess its target volume.\n' "$target_label" "$eff_target_root" >&2
+          exit 1
+          ;;
+        /*) target_root_path="$eff_target_root" ;;
+        *) target_root_path="${norm_cache_dir%/}/${eff_target_root}" ;;
+      esac
+      check_path_on_volume "$target_root_path" "$vol" "$vol_dev" "$target_label"
+    fi
+    ;;
+esac
+
+exec "$mbx_bin" "$@"

@@ -1,0 +1,29 @@
+{{- /* Own only keys declared under [data.mbx]. Preserve unrelated settings written by
+     `mbx settings set` and keep original bytes (and comments) once compliant. */ -}}
+{{- $original := .chezmoi.stdin -}}
+{{- $config := fromToml ($original | default "") -}}
+{{- $before := $config | toJson -}}
+{{- $mbx := index . "mbx" | default dict -}}
+{{- $managed := dict -}}
+{{- $cacheDir := get $mbx "cacheDir" | default "" -}}
+{{- if ne $cacheDir "" -}}
+  {{- $_ := set $managed "cache_dir" $cacheDir -}}
+{{- end -}}
+{{- $gc := dict -}}
+{{- $maxTotalSize := get $mbx "maxTotalSize" | default "" -}}
+{{- if ne $maxTotalSize "" -}}
+  {{- $_ := set $gc "max_total_size" $maxTotalSize -}}
+{{- end -}}
+{{- $minFreeSize := get $mbx "minFreeSize" | default "" -}}
+{{- if ne $minFreeSize "" -}}
+  {{- $_ := set $gc "min_free_size" $minFreeSize -}}
+{{- end -}}
+{{- if gt (len $gc) 0 -}}
+  {{- $_ := set $managed "gc" $gc -}}
+{{- end -}}
+{{- $config = mergeOverwrite $config $managed -}}
+{{- if eq $before ($config | toJson) -}}
+{{ $original }}
+{{- else -}}
+{{ $config | toToml }}
+{{- end -}}

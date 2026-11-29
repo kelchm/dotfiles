@@ -56,6 +56,15 @@ agents = [
 tools = [
     ".config/mise",
     ".config/mise/**",
+    ".config/mbx",
+    ".config/mbx/**",
+    "Library",
+    "Library/**",
+    "AppData/Roaming",
+    "AppData/Roaming/**",
+    ".local/bin/mbx-build-volume",
+    ".local/share/mbx",
+    ".local/share/mbx/**",
     ".local/share/hidden-display",
     ".local/share/hidden-display/**",
 ]
@@ -95,8 +104,8 @@ terminal = [
     ".config/ghostty/**",
     ".config/iterm2",
     ".config/iterm2/**",
-    "AppData",
-    "AppData/**",
+    "AppData/Local",
+    "AppData/Local/**",
     ".config/t3code",
     ".config/t3code/**",
 ]
@@ -118,8 +127,17 @@ darwin = [
     ".config/iterm2",
     ".config/iterm2/**",
     ".config/mise/conf.d/github-public-ro.toml",
+    "Library",
+    "Library/**",
+    ".local/bin/mbx-build-volume",
+    ".local/share/mbx",
+    ".local/share/mbx/**",
     ".local/share/hidden-display",
     ".local/share/hidden-display/**",
+]
+linux = [
+    ".config/mbx",
+    ".config/mbx/**",
 ]
 windows = [
     ".local/bin/python3.cmd",

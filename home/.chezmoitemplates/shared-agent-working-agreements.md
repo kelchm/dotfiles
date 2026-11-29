@@ -12,6 +12,7 @@
   - For anything that applies across projects, the shared instructions or a skill in `kelchm/dotfiles`.
   - Before writing anything personal or private into a public repo, get the user's explicit confirmation, or suggest a private repo they name.
   - If you find saved harness memory, mention it and leave it in place. `harness-memory` covers sorting it.
+- For Rust builds, run plain `cargo` without setting `CARGO_TARGET_DIR` or `--target-dir` unless a project or test explicitly requires a custom target directory. Plain `cargo` routes through `mbx`, which isolates per-worktree `target/` directories on the configured build cache volume (kept off Time Machine snapshots on macOS) and shares compiled artifacts under a cache budget. When an isolated scratch target is genuinely required, place it inside the mounted build volume when one is configured (for example a dedicated scratch directory inside the mount containing `mbx settings get cache_dir`), not under `/tmp`, `/private/tmp`, or the home directory, and delete it when done.
 
 ## Delegation
 
