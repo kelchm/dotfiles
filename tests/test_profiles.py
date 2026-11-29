@@ -1077,8 +1077,8 @@ signingMethod = "none"
             self.assertEqual(parsed["target"]["evict_first"], [".t3/worktrees", ".claude/worktrees"])
 
         # 5. Shared agent instructions include the Cargo guidance.
-        self.apply()
-        self.assertIn("CARGO_TARGET_DIR", (self.home / ".claude/CLAUDE.md").read_text())
+        claude_md = self.chezmoi("cat", str(self.home / ".claude/CLAUDE.md")).stdout
+        self.assertIn("CARGO_TARGET_DIR", claude_md)
 
 
 if __name__ == "__main__":
