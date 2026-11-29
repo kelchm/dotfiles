@@ -613,6 +613,22 @@ class SetupAndMigrateTests(unittest.TestCase):
         self.assertEqual(rc4, 0)
         self.assertIn(f'cacheDir = "{vol}/mbx"', out4.getvalue())
 
+        # 5. When cacheDir already matches but declared maxTotalSize >= quota, setup --apply prints the warning and replacement budget.
+        cfg.write_text(f'[data.mbx]\ncacheDir = "{vol}/mbx"\nmaxTotalSize = "60GiB"\n', encoding="utf-8")
+        out5 = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"MBX_VOLUMES_ROOT": str(volumes)}),
+            mock.patch.object(MOD, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(subprocess, "run", side_effect=fake_subproc_run),
+            mock.patch.object(os, "stat", side_effect=fake_stat),
+            mock.patch("sys.stdout", out5),
+        ):
+            rc5 = MOD.main(["setup", "--volume-name", "TestBuildVol", "--chezmoi-config", str(cfg), "--apply"])
+        self.assertEqual(rc5, 0)
+        self.assertIn("[WARN] declared_budget:", out5.getvalue())
+        self.assertIn("does not fit below volume quota", out5.getvalue())
+        self.assertIn('maxTotalSize = "40GiB"', out5.getvalue())
+
     def test_setup_refuses_replacement_volume_with_changed_device_or_uuid(self):
         volumes = self.base / "Volumes"
         volumes.mkdir()

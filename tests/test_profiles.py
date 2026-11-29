@@ -960,7 +960,13 @@ signingMethod = "none"
             ({"maxTotalSize": "0.5"}, "not a valid size"),
             ({"maxTotalSize": "0.5B"}, "at least 1 byte"),
             ({"maxTotalSize": "00.5B"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.999999999999999999B"}, "at least 1 byte"),
             ({"maxTotalSize": "0.0001KiB"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.0009KiB"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.0000001MiB"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.00000095367431640624MiB"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.0000000001GiB"}, "at least 1 byte"),
+            ({"maxTotalSize": "0.0000000000001TiB"}, "at least 1 byte"),
             ({"maxTotalSize": "0GiB"}, "at least 1 byte"),
             ({"maxTotalSize": "999999999999999999999"}, "not a valid size"),
             ({"cacheDir": "/volumes/TestBuildVol/mbx"}, "canonical '/Volumes/<Name>/...'"),
@@ -983,6 +989,13 @@ signingMethod = "none"
         non_table = self.chezmoi("managed", check=False)
         self.assertNotEqual(non_table.returncode, 0)
         self.assertIn("[data.mbx] must be a TOML table", non_table.stderr)
+
+        # Valid >= 1 byte fractional sizes across units pass validation.
+        for valid_size in ("0.001KiB", "0.00000095367431640625MiB", "0.000001MiB"):
+            with self.subTest(valid_maxTotalSize=valid_size):
+                self.configure("standalone", mbx={"maxTotalSize": valid_size})
+                ok = self.chezmoi("managed", check=False)
+                self.assertEqual(ok.returncode, 0, ok.stderr)
 
         # Valid [data.mbx] (including minFreeSize = "none") survives chezmoi init cleanly without prompting.
         self.configure(

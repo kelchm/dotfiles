@@ -833,6 +833,7 @@ def verify_setup_volume(
     declared: dict[str, str],
     cache_dir: str,
     budget: str,
+    budget_warning: str | None = None,
 ) -> int:
     """Verify volume-side readiness after `setup --apply` (mount, identity, quota, exclusion, writability)."""
     apfs_list, err = load_plist(["diskutil", "apfs", "list", "-plist"])
@@ -898,7 +899,10 @@ def verify_setup_volume(
         else:
             print(f"  [PASS] snapshots: 0 Time Machine snapshots on {mount_point}")
 
-    if not failed and (declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize")):
+    if budget_warning:
+        print(f"  [WARN] declared_budget: {budget_warning}")
+
+    if not failed and (declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize") or budget_warning):
         print("\nVolume setup is ready. Next, declare mbx settings in chezmoi (`chezmoi edit-config`):")
         print("  [data.mbx]")
         print(f'      cacheDir = "{cache_dir}"')
@@ -966,6 +970,12 @@ def setup_build_volume(args: argparse.Namespace) -> int:
     effective_quota = existing_quota if existing_quota > 0 else quota_bytes
 
     # Choose and validate the suggested budget against the effective volume quota.
+    default_budget_gib = 40 if effective_quota >= 60 * GIB else max(1, (effective_quota * 2) // (3 * GIB))
+    fallback_budget = (
+        f"{default_budget_gib}GiB"
+        if default_budget_gib * GIB < effective_quota
+        else f"{max(1, effective_quota // 2)}"
+    )
     budget_warning: str | None = None
     if args.budget is not None:
         try:
@@ -981,28 +991,24 @@ def setup_build_volume(args: argparse.Namespace) -> int:
             return 2
         budget = args.budget
     else:
-        default_budget_gib = 40 if effective_quota >= 60 * GIB else max(1, (effective_quota * 2) // (3 * GIB))
-        fallback_budget = (
-            f"{default_budget_gib}GiB"
-            if default_budget_gib * GIB < effective_quota
-            else f"{max(1, effective_quota // 2)}"
-        )
-        declared_budget = declared.get("maxTotalSize")
-        if declared_budget:
-            try:
-                dec_bytes = parse_size_bytes(declared_budget)
-                if dec_bytes <= 0 or dec_bytes >= effective_quota:
-                    budget_warning = (
-                        f"declared [data.mbx].maxTotalSize ({declared_budget}) does not fit below volume quota "
-                        f"({format_gib(effective_quota)}); lower it (for example {fallback_budget})."
-                    )
-                    budget = fallback_budget
-                else:
-                    budget = declared_budget
-            except ValueError:
-                budget = fallback_budget
-        else:
-            budget = fallback_budget
+        budget = fallback_budget
+
+    declared_budget = declared.get("maxTotalSize")
+    if declared_budget:
+        try:
+            dec_bytes = parse_size_bytes(declared_budget)
+            if dec_bytes <= 0 or dec_bytes >= effective_quota:
+                budget_warning = (
+                    f"declared [data.mbx].maxTotalSize ({declared_budget}) does not fit below volume quota "
+                    f"({format_gib(effective_quota)}); lower it (for example {budget})."
+                )
+            elif args.budget is None:
+                budget = declared_budget
+        except ValueError:
+            budget_warning = (
+                f"declared [data.mbx].maxTotalSize ({declared_budget!r}) is not a valid size; "
+                f"replace it (for example {budget})."
+            )
 
     # Check whether another container has a volume with the same name.
     other_matches = [
@@ -1196,6 +1202,7 @@ def setup_build_volume(args: argparse.Namespace) -> int:
         declared=declared,
         cache_dir=cache_dir,
         budget=budget,
+        budget_warning=budget_warning,
     )
 
 

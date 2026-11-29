@@ -5,6 +5,21 @@
 {{- $allowed := list "cacheDir" "maxTotalSize" "minFreeSize" -}}
 {{- $intSizePattern := `^[0-9]{1,20}$` -}}
 {{- $unitSizePattern := `(?i)^[0-9]{1,20}(\.[0-9]+)? ?(B|KiB|MiB|GiB|TiB|K|KB|M|MB|G|GB|T|TB)$` -}}
+{{- /* Exact decimal fractional part of (1 / unit_multiplier) for units > 1 B; 0.<frac> * mult >= 1 iff padded <frac> >= minFrac. */ -}}
+{{- $minFracs := dict
+  "k" "001"
+  "kb" "001"
+  "kib" "0009765625"
+  "m" "000001"
+  "mb" "000001"
+  "mib" "00000095367431640625"
+  "g" "000000001"
+  "gb" "000000001"
+  "gib" "000000000931322574615478515625"
+  "t" "000000000001"
+  "tb" "000000000001"
+  "tib" "0000000000009094947017729282379150390625"
+-}}
 {{- range $key, $value := $mbx -}}
   {{- if not (has $key $allowed) -}}
     {{- fail (printf "Unknown mbx setting %q; allowed keys: cacheDir, maxTotalSize, minFreeSize." $key) -}}
@@ -39,8 +54,19 @@
       {{- fail (printf "mbx.%s (%q) is not a valid size (examples: 40GiB, 5GiB, 40GB, or 'none' for minFreeSize)." $key $value) -}}
     {{- end -}}
     {{- if eq $key "maxTotalSize" -}}
-      {{- if or (not (regexMatch `[1-9]` $value)) (regexMatch `(?i)^0+\.[0-9]+ ?(B|Ki?B?)$` $value) -}}
-        {{- fail "mbx.maxTotalSize must be a positive size of at least 1 byte (fractional sizes below 1 KiB are not allowed)." -}}
+      {{- $intPart := regexFind `^[0-9]+` $value -}}
+      {{- if not (regexMatch `[1-9]` $intPart) -}}
+        {{- $frac := trimPrefix "." (regexFind `\.[0-9]+` $value) -}}
+        {{- $unit := lower (regexFind `[A-Za-z]+$` $value) -}}
+        {{- $minFrac := get $minFracs $unit -}}
+        {{- $subByte := or (eq $frac "") (eq $minFrac "") -}}
+        {{- if not $subByte -}}
+          {{- $padded := substr 0 (len $minFrac) (printf "%s%s" $frac (repeat (len $minFrac) "0")) -}}
+          {{- $subByte = lt $padded $minFrac -}}
+        {{- end -}}
+        {{- if $subByte -}}
+          {{- fail "mbx.maxTotalSize must be a positive size of at least 1 byte." -}}
+        {{- end -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}
