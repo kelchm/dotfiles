@@ -27,76 +27,13 @@ find_mbx() {
   exit 127
 }
 
-extract_toml_string() {
-  val="${1#*=}"
-  val="${val#"${val%%[![:space:]]*}"}"
-  case "$val" in
-    \"*\"*)
-      val="${val#\"}"
-      val="${val%%\"*}"
-      printf '%s\n' "$val"
-      return 0
-      ;;
-    \'*\'*)
-      val="${val#\'}"
-      val="${val%%\'*}"
-      printf '%s\n' "$val"
-      return 0
-      ;;
-  esac
-  return 1
-}
-
-read_config_cache_dir() {
-  cfg="${HOME}/Library/Application Support/mbx/config.toml"
-  [ -f "$cfg" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    case "$trimmed" in
-      ""|\#*) continue ;;
-      \[*) break ;;
-      cache_dir[[:space:]]*=*|cache_dir=*)
-        if extract_toml_string "$trimmed"; then
-          return 0
-        fi
-        ;;
-    esac
-  done < "$cfg"
-}
-
-read_config_target_root() {
-  cfg="${HOME}/Library/Application Support/mbx/config.toml"
-  [ -f "$cfg" ] || return 0
-  section=""
-  while IFS= read -r line || [ -n "$line" ]; do
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    case "$trimmed" in
-      ""|\#*) continue ;;
-      \[*)
-        hdr="${trimmed%%\#*}"
-        hdr="${hdr%"${hdr##*[![:space:]]}"}"
-        section="$hdr"
-        continue
-        ;;
-    esac
-    if [ -z "$section" ]; then
-      case "$trimmed" in
-        target.root[[:space:]]*=*|target.root=*)
-          if extract_toml_string "$trimmed"; then
-            return 0
-          fi
-          ;;
-      esac
-    elif [ "$section" = "[target]" ]; then
-      case "$trimmed" in
-        root[[:space:]]*=*|root=*)
-          if extract_toml_string "$trimmed"; then
-            return 0
-          fi
-          ;;
-      esac
-    fi
-  done < "$cfg"
+query_mbx_setting() {
+  key="$1"
+  out=$(env -u MBX_CARGO_SHIM_MODE "$mbx_bin" settings get "$key") || {
+    printf 'mbx: failed to read %s from mbx settings (refusing to bypass volume guard).\n' "$key" >&2
+    exit 1
+  }
+  printf '%s' "$out"
 }
 
 check_path_on_volume() {
@@ -139,7 +76,7 @@ fi
 
 # Pass through non-building Cargo queries (matching pinned mbx shim rules):
 # global flags/toolchain before the subcommand, help/version queries, read-only
-# metadata/formatting/clean commands, `cargo <subcmd> --help`, and `cargo install --list`.
+# metadata/formatting/clean/tree/report commands, `<subcmd> --help`, and `install --list`.
 sub=""
 skip_next=0
 want_passthrough=0
@@ -186,7 +123,7 @@ if [ "$want_passthrough" -eq 1 ] || [ -z "$sub" ]; then
   exec "$mbx_bin" "$@"
 fi
 case "$sub" in
-  help|version|metadata|locate-project|pkgid|read-manifest|verify-project|search|info|owner|login|logout|yank|clean|fmt)
+  help|version|metadata|locate-project|pkgid|read-manifest|verify-project|search|info|owner|login|logout|yank|clean|fmt|tree|report)
     exec "$mbx_bin" "$@"
     ;;
 esac
@@ -194,6 +131,9 @@ esac
 default_cache_dir='{{ replace "'" "'\"'\"'" (get (index . "mbx" | default dict) "cacheDir" | default "") }}'
 volumes_root="${MBX_VOLUMES_ROOT:-/Volumes}"
 volumes_root="${volumes_root%/}"
+default_rest="${default_cache_dir#/Volumes/}"
+default_vol_name="${default_rest%%/*}"
+expected_vol="${volumes_root}/${default_vol_name}"
 
 if [ "${MBX_CACHE_DIR+set}" = "set" ]; then
   if [ -z "$MBX_CACHE_DIR" ]; then
@@ -203,24 +143,23 @@ if [ "${MBX_CACHE_DIR+set}" = "set" ]; then
   fi
   cache_dir="$MBX_CACHE_DIR"
 else
-  cfg_cache_dir=$(read_config_cache_dir)
-  if [ -z "$cfg_cache_dir" ]; then
+  cache_dir=$(query_mbx_setting cache_dir)
+  if [ -z "$cache_dir" ]; then
     printf 'mbx: config.toml has no cache_dir (declared build volume is %s); mbx would fall back to the Data volume.\n' "$default_cache_dir" >&2
     printf 'Run `chezmoi apply` or `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
     exit 1
   fi
-  cache_dir="$cfg_cache_dir"
-  norm_cfg="$cfg_cache_dir"
+  norm_cfg="$cache_dir"
   if [ "$volumes_root" = "/Volumes" ]; then
     case "$norm_cfg" in
       /[Vv][Oo][Ll][Uu][Mm][Ee][Ss]/*) norm_cfg="/Volumes/${norm_cfg#/*/}" ;;
     esac
   fi
   case "$norm_cfg" in
-    "${volumes_root}"/*) ;;
+    "$expected_vol"|"$expected_vol"/*) ;;
     *)
-      printf 'mbx: config.toml cache_dir (%s) drifted off the declared build volume (%s).\n' "$cfg_cache_dir" "$default_cache_dir" >&2
-      printf 'Refusing to write build output onto the snapshotted Data volume.\n' >&2
+      printf 'mbx: config.toml cache_dir (%s) drifted off the declared build volume (%s).\n' "$cache_dir" "$expected_vol" >&2
+      printf 'Refusing to write build output outside the declared build volume.\n' >&2
       printf 'Run `chezmoi apply` or `mbx-build-volume check`, or bypass once with `MBX_DISABLE=1 cargo ...`.\n' >&2
       exit 1
       ;;
@@ -275,7 +214,7 @@ case "$norm_cache_dir" in
 
     check_path_on_volume "$norm_cache_dir" "$vol" "$vol_dev" "cache_dir"
 
-    # Also verify effective target.root (from MBX_TARGET_ROOT or config.toml) stays on the same volume.
+    # Also verify effective target.root (or the default `<cache_dir>/targets`) stays on the same volume.
     if [ "${MBX_TARGET_ROOT+set}" = "set" ]; then
       if [ -z "$MBX_TARGET_ROOT" ]; then
         printf 'mbx: MBX_TARGET_ROOT is set to an empty string; refusing to write managed targets relative to cwd.\n' >&2
@@ -284,20 +223,22 @@ case "$norm_cache_dir" in
       eff_target_root="$MBX_TARGET_ROOT"
       target_label="MBX_TARGET_ROOT"
     else
-      eff_target_root=$(read_config_target_root)
+      eff_target_root=$(query_mbx_setting target.root)
       target_label="target.root"
     fi
-    if [ -n "$eff_target_root" ]; then
-      case "$eff_target_root" in
-        *//*|*/./*|*/../*|*/.|*/..)
-          printf 'mbx: non-canonical %s (%s); refusing to guess its target volume.\n' "$target_label" "$eff_target_root" >&2
-          exit 1
-          ;;
-        /*) target_root_path="$eff_target_root" ;;
-        *) target_root_path="${norm_cache_dir%/}/${eff_target_root}" ;;
-      esac
-      check_path_on_volume "$target_root_path" "$vol" "$vol_dev" "$target_label"
+    if [ -z "$eff_target_root" ]; then
+      eff_target_root="targets"
+      target_label="default target root"
     fi
+    case "$eff_target_root" in
+      *//*|*/./*|*/../*|*/.|*/..)
+        printf 'mbx: non-canonical %s (%s); refusing to guess its target volume.\n' "$target_label" "$eff_target_root" >&2
+        exit 1
+        ;;
+      /*) target_root_path="$eff_target_root" ;;
+      *) target_root_path="${norm_cache_dir%/}/${eff_target_root}" ;;
+    esac
+    check_path_on_volume "$target_root_path" "$vol" "$vol_dev" "$target_label"
     ;;
 esac
 

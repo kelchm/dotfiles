@@ -39,7 +39,7 @@
       {{- fail (printf "mbx.%s (%q) is not a valid size (examples: 40GiB, 5GiB, 40GB, or 'none' for minFreeSize)." $key $value) -}}
     {{- end -}}
     {{- if eq $key "maxTotalSize" -}}
-      {{- if or (not (regexMatch `[1-9]` $value)) (regexMatch `(?i)^0\.[0-9]+ ?(B|Ki?B?)$` $value) -}}
+      {{- if or (not (regexMatch `[1-9]` $value)) (regexMatch `(?i)^0+\.[0-9]+ ?(B|Ki?B?)$` $value) -}}
         {{- fail "mbx.maxTotalSize must be a positive size of at least 1 byte (fractional sizes below 1 KiB are not allowed)." -}}
       {{- end -}}
     {{- end -}}
@@ -53,6 +53,17 @@
     {{- $homeCfg := printf "%s/.config" (trimSuffix "/" .homeDir) -}}
     {{- if and (ne $normXdg $destCfg) (ne $normXdg $homeCfg) -}}
       {{- fail (printf "XDG_CONFIG_HOME (%q) points mbx away from ~/.config/mbx/config.toml; unset XDG_CONFIG_HOME or manage mbx/config.toml locally." $xdg) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and (eq .os "windows") (gt (len $mbx) 0) -}}
+  {{- $appdata := env "APPDATA" -}}
+  {{- if ne $appdata "" -}}
+    {{- $normApp := lower (trimSuffix "/" (replace "\\" "/" $appdata)) -}}
+    {{- $destApp := lower (printf "%s/AppData/Roaming" (trimSuffix "/" (replace "\\" "/" .destDir))) -}}
+    {{- $homeApp := lower (printf "%s/AppData/Roaming" (trimSuffix "/" (replace "\\" "/" .homeDir))) -}}
+    {{- if and (ne $normApp $destApp) (ne $normApp $homeApp) -}}
+      {{- fail (printf "APPDATA (%q) points mbx away from AppData/Roaming/mbx/config.toml; manage mbx/config.toml locally or align APPDATA." $appdata) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

@@ -15,9 +15,9 @@ if [ ! -x "$checker" ]; then
   exit 0
 fi
 
-# Pass declared expectations explicitly so the check matches the current apply even
-# when chezmoi was invoked with a non-default config file path.
-args=(check --quiet-ok --cache-dir '{{ replace "'" "'\"'\"'" $cacheDir }}')
+# Pass the active chezmoi config path and declared expectations explicitly so
+# omitted fields stay omitted for the config being applied.
+args=(check --quiet-ok --chezmoi-config '{{ replace "'" "'\"'\"'" .chezmoi.configFile }}' --cache-dir '{{ replace "'" "'\"'\"'" $cacheDir }}')
 {{- $maxTotalSize := get $mbx "maxTotalSize" | default "" }}
 {{- if ne $maxTotalSize "" }}
 args+=(--max-total-size '{{ replace "'" "'\"'\"'" $maxTotalSize }}')

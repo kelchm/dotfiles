@@ -151,6 +151,15 @@ def _decode_toml_basic_string(raw: str) -> str:
     return "".join(out)
 
 
+def _decode_toml_key(raw_key: str) -> str:
+    key = raw_key.strip()
+    if len(key) >= 2 and key[0] == '"' and key[-1] == '"':
+        return _decode_toml_basic_string(key[1:-1])
+    if len(key) >= 2 and key[0] == "'" and key[-1] == "'":
+        return key[1:-1]
+    return key
+
+
 def _parse_toml_section_fallback(text: str, section: str) -> dict[str, str]:
     """Minimal Python 3.9 fallback parser for a flat string table (e.g. [data.mbx])."""
     current_section = ""
@@ -166,7 +175,7 @@ def _parse_toml_section_fallback(text: str, section: str) -> dict[str, str]:
             current_section = stripped[1:-1].strip()
             continue
         if current_section == parent_section and child_key and "=" in stripped:
-            key_candidate = stripped.split("=", 1)[0].strip()
+            key_candidate = _decode_toml_key(stripped.split("=", 1)[0])
             if key_candidate == child_key:
                 raise ValueError(
                     f"line {lineno}: [{section}] must be a TOML table section (inline or non-table '{child_key} = ...' is not supported)"
@@ -176,8 +185,8 @@ def _parse_toml_section_fallback(text: str, section: str) -> dict[str, str]:
             continue
         if "=" not in stripped:
             raise ValueError(f"line {lineno}: expected key = value in [{section}]")
-        key, raw_val = stripped.split("=", 1)
-        key = key.strip()
+        raw_key, raw_val = stripped.split("=", 1)
+        key = _decode_toml_key(raw_key)
         val = raw_val.strip()
         if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
             result[key] = _decode_toml_basic_string(val[1:-1])
@@ -431,15 +440,18 @@ def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     eff_min_free: str | None = None
     eff_target_root: str | None = None
     mbx_err: str | None = None
+    max_total_err = ""
+    min_free_err = ""
+    target_root_err = ""
 
     if mbx_bin:
         eff_cache_dir, err = query_mbx_setting(mbx_bin, "cache_dir")
         if err:
             mbx_err = err
         else:
-            eff_max_total, _ = query_mbx_setting(mbx_bin, "gc.max_total_size")
-            eff_min_free, _ = query_mbx_setting(mbx_bin, "gc.min_free_size")
-            eff_target_root, _ = query_mbx_setting(mbx_bin, "target.root")
+            eff_max_total, max_total_err = query_mbx_setting(mbx_bin, "gc.max_total_size")
+            eff_min_free, min_free_err = query_mbx_setting(mbx_bin, "gc.min_free_size")
+            eff_target_root, target_root_err = query_mbx_setting(mbx_bin, "target.root")
     else:
         mbx_err = "mbx executable not found on PATH or in mise shims"
 
@@ -597,7 +609,9 @@ def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
         if expected_cache_dir and eff_cache_dir and os.path.normpath(eff_cache_dir) != os.path.normpath(expected_cache_dir):
             cache_issues.append(f"effective cache_dir ({eff_cache_dir}) differs from declared ({expected_cache_dir})")
-        if eff_target_root:
+        if target_root_err:
+            cache_issues.append(f"could not read effective target.root: {target_root_err}")
+        elif eff_target_root:
             base_cache = eff_cache_dir or str(Path.home() / "Library/Caches/mbx")
             resolved_target_root = (
                 os.path.normpath(os.path.expanduser(eff_target_root))
@@ -612,6 +626,12 @@ def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 tr_err = check_ancestor_on_volume(resolved_target_root, volume, "target.root")
                 if tr_err:
                     cache_issues.append(tr_err)
+        elif mounted_ok and eff_cache_dir and is_path_within(eff_cache_dir, volume):
+            default_tr_err = check_ancestor_on_volume(
+                os.path.join(eff_cache_dir, "targets"), volume, "default target root"
+            )
+            if default_tr_err:
+                cache_issues.append(default_tr_err)
 
         if cache_issues:
             target_dir = expected_cache_dir or f"{volume}/mbx"
@@ -634,7 +654,9 @@ def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if env_budget:
             budget_warns.append(f"MBX_GC_MAX_TOTAL_SIZE env var ({env_budget}) is shadowing mbx config.toml")
 
-        if not eff_max_total:
+        if max_total_err:
+            budget_issues.append(f"could not read effective gc.max_total_size: {max_total_err}")
+        elif not eff_max_total:
             budget_issues.append("gc.max_total_size is unset (mbx falls back to its built-in default)")
         elif eff_max_total.strip().lower() == "none":
             budget_issues.append("gc.max_total_size is disabled ('none'); set an explicit cap below the volume quota")
@@ -713,6 +735,12 @@ def check_build_volume(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     "fail",
                     f"mbx budget ({format_gib(budget_bytes)}) is not below volume quota ({format_gib(quota_bytes)})",
                     f"Lower gc.max_total_size below {format_gib(quota_bytes)} (leaving headroom for gc.min_free_size).",
+                )
+            elif min_free_err:
+                record(
+                    "budget_below_quota",
+                    "fail",
+                    f"budget {format_gib(budget_bytes)} < quota {format_gib(quota_bytes)}, but could not read effective gc.min_free_size: {min_free_err}",
                 )
             else:
                 floor_warns: list[str] = []
@@ -903,7 +931,6 @@ def setup_build_volume(args: argparse.Namespace) -> int:
         return 2
 
     mount_point = f"{volumes_root}/{vol_name}"
-    budget = declared.get("maxTotalSize") or args.budget or "40GiB"
     declared_cache = declared.get("cacheDir", "")
     cache_dir = declared_cache if (declared_cache and is_path_within(declared_cache, mount_point)) else f"{mount_point}/mbx"
 
@@ -934,6 +961,48 @@ def setup_build_volume(args: argparse.Namespace) -> int:
     pinned_uuid: str | None = (
         (existing.get("APFSVolumeUUID") or existing.get("VolumeUUID")) if existing else None
     )
+
+    existing_quota = int(existing.get("CapacityQuota") or 0) if existing is not None else 0
+    effective_quota = existing_quota if existing_quota > 0 else quota_bytes
+
+    # Choose and validate the suggested budget against the effective volume quota.
+    budget_warning: str | None = None
+    if args.budget is not None:
+        try:
+            explicit_budget_bytes = parse_size_bytes(args.budget)
+        except ValueError as exc:
+            print(f"error: --budget {exc}", file=sys.stderr)
+            return 2
+        if explicit_budget_bytes <= 0 or explicit_budget_bytes >= effective_quota:
+            print(
+                f"error: --budget ({args.budget}, {format_gib(explicit_budget_bytes)}) must be > 0 and below volume quota ({format_gib(effective_quota)})",
+                file=sys.stderr,
+            )
+            return 2
+        budget = args.budget
+    else:
+        default_budget_gib = 40 if effective_quota >= 60 * GIB else max(1, (effective_quota * 2) // (3 * GIB))
+        fallback_budget = (
+            f"{default_budget_gib}GiB"
+            if default_budget_gib * GIB < effective_quota
+            else f"{max(1, effective_quota // 2)}"
+        )
+        declared_budget = declared.get("maxTotalSize")
+        if declared_budget:
+            try:
+                dec_bytes = parse_size_bytes(declared_budget)
+                if dec_bytes <= 0 or dec_bytes >= effective_quota:
+                    budget_warning = (
+                        f"declared [data.mbx].maxTotalSize ({declared_budget}) does not fit below volume quota "
+                        f"({format_gib(effective_quota)}); lower it (for example {fallback_budget})."
+                    )
+                    budget = fallback_budget
+                else:
+                    budget = declared_budget
+            except ValueError:
+                budget = fallback_budget
+        else:
+            budget = fallback_budget
 
     # Check whether another container has a volume with the same name.
     other_matches = [
@@ -973,11 +1042,11 @@ def setup_build_volume(args: argparse.Namespace) -> int:
 
     steps: list[tuple[str, list[str] | None, str]] = []
     if existing is None:
-        cmd = ["sudo", "diskutil", "apfs", "addVolume", container, "APFS", vol_name, "-quota", args.quota]
-        steps.append(("create_volume", cmd, f"Create APFS volume {vol_name!r} in {container} with quota {args.quota}"))
+        # Pass exact byte count to diskutil so inputs with spaces (e.g. "60 GiB") never fail diskutil's size parser.
+        cmd = ["sudo", "diskutil", "apfs", "addVolume", container, "APFS", vol_name, "-quota", str(quota_bytes)]
+        steps.append(("create_volume", cmd, f"Create APFS volume {vol_name!r} in {container} with quota {format_gib(quota_bytes)}"))
     else:
         dev = str(pinned_dev or vol_name)
-        existing_quota = int(existing.get("CapacityQuota") or 0)
         if not is_mounted_here:
             steps.append(("mount_volume", ["diskutil", "mount", dev], f"Mount existing APFS volume {vol_name!r} ({dev})"))
         else:
@@ -1023,7 +1092,9 @@ def setup_build_volume(args: argparse.Namespace) -> int:
                     f"Inspect with `diskutil apfs listSnapshots {shlex.quote(mount_point)}` and delete by UUID "
                     f"(e.g. `sudo diskutil apfs deleteSnapshot {dev_label} -uuid <uuid> -wait`)."
                 )
-        if declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize"):
+        if budget_warning:
+            print(f"\nWarning: {budget_warning}")
+        if declared.get("cacheDir") != cache_dir or not declared.get("maxTotalSize") or budget_warning:
             print("\nNext, declare the volume in chezmoi (`chezmoi edit-config`):")
             print("  [data.mbx]")
             print(f'      cacheDir = "{cache_dir}"')
@@ -1183,11 +1254,12 @@ def _active_mbx_target_roots() -> tuple[list[str], str | None]:
 
 
 def _inspect_target_link(link: Path, old_cache: str) -> tuple[str, str] | None:
-    """Return (state, resolved_dest) if link points under old_cache, else None.
+    """Return (state, resolved_dest) if link resolves within old_cache, else None.
 
     state is one of 'dangling', 'live', or 'unknown (...)' (permission/IO/race).
-    Re-reads the symlink after stat so a target retargeted between readlink and stat
-    is never classified as dangling.
+    Resolves existing intermediate path components so a symlink inside old_cache
+    that redirects outside it is never treated as an old-cache target, and re-reads
+    the symlink after stat as a best-effort guard against concurrent changes.
     """
     try:
         raw_dest = os.readlink(link)
@@ -1195,6 +1267,10 @@ def _inspect_target_link(link: Path, old_cache: str) -> tuple[str, str] | None:
         return None
     resolved_dest = os.path.normpath(os.path.join(str(link.parent), raw_dest))
     if not is_path_within(resolved_dest, old_cache):
+        return None
+    real_old_cache = os.path.realpath(old_cache)
+    real_dest = os.path.realpath(resolved_dest)
+    if not is_path_within(real_dest, real_old_cache):
         return None
     try:
         os.stat(link)
@@ -1320,8 +1396,8 @@ def migrate_targets(args: argparse.Namespace) -> int:
     removed = 0
     skipped = 0
     for link, _ in to_remove:
-        # Re-read and re-classify immediately before unlinking to prevent TOCTOU removal
-        # of a link that became live, retargeted outside old_cache, or became unreadable.
+        # Best-effort reinspection right before unlinking; `--apply` requires an
+        # idle/quiesced workspace because Cargo/mbx have no shared target-unlink lock.
         if not link.is_symlink():
             skipped += 1
             continue
@@ -1361,14 +1437,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup = sub.add_parser("setup", help="Idempotent volume creation and volume-wide Time Machine exclusion (dry-run by default).")
     p_setup.add_argument("--volume-name", help=f"APFS volume name under /Volumes (default: from [data.mbx].cacheDir or {DEFAULT_VOLUME_NAME}).")
     p_setup.add_argument("--quota", default="60GiB", help="Hard APFS volume quota (default: 60GiB).")
-    p_setup.add_argument("--budget", default="40GiB", help="Suggested mbx gc.max_total_size for chezmoi.toml snippet (default: 40GiB).")
+    p_setup.add_argument(
+        "--budget",
+        default=None,
+        help="Suggested mbx gc.max_total_size for chezmoi.toml snippet (default: 40GiB for >=60GiB quota, else ~2/3 of quota).",
+    )
     p_setup.add_argument("--container", help="Target APFS container reference (default: startup Data volume's container).")
     p_setup.add_argument("--chezmoi-config", help="Path to chezmoi.toml.")
     p_setup.add_argument("--apply", action="store_true", help="Execute pending volume/exclusion steps interactively (may prompt for sudo).")
 
     p_mig = sub.add_parser(
         "migrate-targets",
-        help="Find or clean stale `target` symlinks pointing into an old mbx cache after changing cache_dir (dry-run by default).",
+        help="Find or clean stale `target` symlinks pointing into an old mbx cache after changing cache_dir (dry-run by default; --apply requires an idle/quiesced workspace).",
     )
     p_mig.add_argument("roots", nargs="+", help="Workspace root directories to scan.")
     p_mig.add_argument(

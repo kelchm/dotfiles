@@ -911,7 +911,7 @@ signingMethod = "none"
         self.assertNotIn(".local/share/mbx/cargo-guard", intel_managed)
 
         # Linux and Windows map [data.mbx] to their native config paths without deploying macOS guards.
-        clean_env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("XDG_CONFIG_HOME", "APPDATA")}
         for platform, target in [
             ("linux", ".config/mbx/config.toml"),
             ("windows", "AppData/Roaming/mbx/config.toml"),
@@ -935,13 +935,20 @@ signingMethod = "none"
                 if platform == "windows":
                     self.assertNotIn("AppData", off_managed)
 
-        # On Linux, a custom XDG_CONFIG_HOME that redirects mbx away from ~/.config fails cleanly.
+        # On Linux and Windows, a redirected XDG_CONFIG_HOME or APPDATA fails cleanly.
         self.platform = "linux"
         self.arch = "amd64"
         self.configure("standalone", mbx={"maxTotalSize": "30GiB"})
         bad_xdg = self.chezmoi("managed", check=False, env=dict(clean_env, XDG_CONFIG_HOME="/tmp/custom-xdg"))
         self.assertNotEqual(bad_xdg.returncode, 0)
         self.assertIn("XDG_CONFIG_HOME", bad_xdg.stderr)
+
+        self.platform = "windows"
+        self.arch = "amd64"
+        self.configure("standalone", mbx={"maxTotalSize": "30GiB"})
+        bad_appdata = self.chezmoi("managed", check=False, env=dict(clean_env, APPDATA=r"D:\Roaming"))
+        self.assertNotEqual(bad_appdata.returncode, 0)
+        self.assertIn("APPDATA", bad_appdata.stderr)
 
     def test_mbx_settings_validation_and_init_survival(self):
         self.platform = "darwin"
@@ -952,6 +959,7 @@ signingMethod = "none"
             ({"maxTotalSize": "40gig"}, "not a valid size"),
             ({"maxTotalSize": "0.5"}, "not a valid size"),
             ({"maxTotalSize": "0.5B"}, "at least 1 byte"),
+            ({"maxTotalSize": "00.5B"}, "at least 1 byte"),
             ({"maxTotalSize": "0.0001KiB"}, "at least 1 byte"),
             ({"maxTotalSize": "0GiB"}, "at least 1 byte"),
             ({"maxTotalSize": "999999999999999999999"}, "not a valid size"),
@@ -1021,8 +1029,24 @@ signingMethod = "none"
         bins.mkdir()
         trace = self.base / "mbx-calls.log"
         mbx_stub = bins / "mbx"
-        mbx_stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TRACE"\n')
+        mbx_stub.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "settings" ] && [ "$2" = "get" ]; then\n'
+            '  if [ "${FAKE_SETTINGS_FAIL:-0}" = "1" ]; then\n'
+            '    echo "parse error" >&2\n'
+            '    exit 1\n'
+            '  fi\n'
+            '  case "$3" in\n'
+            '    cache_dir) printf "%s\\n" "${FAKE_MBX_CACHE_DIR:-}" ;;\n'
+            '    target.root) printf "%s\\n" "${FAKE_MBX_TARGET_ROOT:-}" ;;\n'
+            '  esac\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "%s\\n" "$*" >> "$TRACE"\n'
+        )
         mbx_stub.chmod(0o755)
+        fake_volumes = self.base / "fake-volumes"
+        fake_volumes.mkdir()
         # Stub BSD stat supporting both `stat -f '%d' -- a b` and `stat -L -f '%d' -- p`.
         stat_stub = bins / "stat"
         stat_stub.write_text(
@@ -1037,21 +1061,27 @@ signingMethod = "none"
             '  esac\n'
             'done\n'
             'if [ "$follow" -eq 1 ]; then\n'
-            '  printf "%s\\n" "${FAKE_PROBE_DEV:-$FAKE_VOL_DEV}"\n'
+            '  if [ -n "${FAKE_PROBE_DEV:-}" ]; then\n'
+            '    printf "%s\\n" "$FAKE_PROBE_DEV"\n'
+            '  else\n'
+            '    case "$1" in\n'
+            f'      "{fake_volumes}/TestBuildVol"*) printf "%s\\n" "$FAKE_VOL_DEV" ;;\n'
+            '      *) printf "%s\\n" "$FAKE_PARENT_DEV" ;;\n'
+            '    esac\n'
+            '  fi\n'
             'else\n'
             '  printf "%s\\n%s\\n" "$FAKE_PARENT_DEV" "$FAKE_VOL_DEV"\n'
             'fi\n'
         )
         stat_stub.chmod(0o755)
 
-        fake_volumes = self.base / "fake-volumes"
-        fake_volumes.mkdir()
         base_env = {
             "HOME": str(self.home),
             "PATH": f"{bins}:/usr/bin:/bin",
             "TRACE": str(trace),
             "MBX_VOLUMES_ROOT": str(fake_volumes),
             "MBX_CACHE_DIR": str(fake_volumes / "TestBuildVol/mbx"),
+            "FAKE_MBX_CACHE_DIR": str(fake_volumes / "TestBuildVol/mbx"),
             "FAKE_PARENT_DEV": "100",
             "FAKE_VOL_DEV": "200",
         }
@@ -1063,12 +1093,14 @@ signingMethod = "none"
         self.assertIn('diskutil mount "TestBuildVol"', r.stderr)
         self.assertFalse(trace.exists())
 
-        # 2. Non-building queries, global flags, subcommand --help, install --list, clean/fmt, and MBX_DISABLE bypass guard.
+        # 2. Non-building queries, global flags, subcommand --help, install --list, clean/fmt/tree/report, and MBX_DISABLE bypass guard.
         for args, extra_env in [
             (["--version"], {}),
             (["--color", "never", "metadata", "--no-deps"], {}),
             (["--directory", "/tmp", "clean"], {}),
             (["fmt", "--check"], {}),
+            (["tree"], {}),
+            (["report", "sessions"], {}),
             (["+nightly", "metadata", "--no-deps"], {}),
             (["build", "--help"], {}),
             (["install", "--list"], {}),
@@ -1080,7 +1112,7 @@ signingMethod = "none"
         ]:
             res = subprocess.run([str(guard), *args], env=dict(base_env, **extra_env), text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, f"args={args} err={res.stderr}")
-        self.assertEqual(len(trace.read_text().splitlines()), 12)
+        self.assertEqual(len(trace.read_text().splitlines()), 14)
         trace.unlink()
 
         # Empty MBX_CACHE_DIR="" must be refused (pinned mbx resolves it relative to cwd).
@@ -1141,64 +1173,72 @@ signingMethod = "none"
         self.assertIn("broken symlink", broken_res.stderr)
         (vol_dir / "mbx").unlink()
 
-        # 8. Drifted or unset config.toml cache_dir (when MBX_CACHE_DIR is unset) -> refused,
-        # while config.toml with an inline comment on cache_dir -> accepted!
+        # 7b. Broken symlink at default `<cache_dir>/targets` -> refused even when target.root is unset!
+        (vol_dir / "mbx").mkdir()
+        (vol_dir / "mbx/targets").symlink_to(self.base / "missing-targets")
+        broken_tr = subprocess.run([str(guard), "build"], env=base_env, text=True, capture_output=True)
+        self.assertEqual(broken_tr.returncode, 1)
+        self.assertIn("default target root", broken_tr.stderr)
+        (vol_dir / "mbx/targets").unlink()
+
+        # 8. Config drift (off-volume, different /Volumes/<Other>, unset, parse error, duplicate slashes, or off-volume target.root) -> refused!
         no_env_cache = {k: v for k, v in base_env.items() if k != "MBX_CACHE_DIR"}
-        cfg_file = self.home / "Library/Application Support/mbx/config.toml"
-        cfg_file.write_text('cache_dir = "/Users/example/Library/Caches/mbx"\n')
-        drift_res = subprocess.run([str(guard), "build"], env=no_env_cache, text=True, capture_output=True)
+
+        drift_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_MBX_CACHE_DIR="/Users/example/Library/Caches/mbx"),
+            text=True,
+            capture_output=True,
+        )
         self.assertEqual(drift_res.returncode, 1)
         self.assertIn("drifted off the declared build volume", drift_res.stderr)
 
-        cfg_file.write_text('[gc]\nmax_total_size = "40GiB"\n')
-        unset_res = subprocess.run([str(guard), "build"], env=no_env_cache, text=True, capture_output=True)
+        other_vol_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_MBX_CACHE_DIR=f"{fake_volumes}/OtherVol/mbx"),
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(other_vol_res.returncode, 1)
+        self.assertIn("drifted off the declared build volume", other_vol_res.stderr)
+
+        unset_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_MBX_CACHE_DIR=""),
+            text=True,
+            capture_output=True,
+        )
         self.assertEqual(unset_res.returncode, 1)
         self.assertIn("has no cache_dir", unset_res.stderr)
 
-        cfg_file.write_text(f'cache_dir = "{fake_volumes}/TestBuildVol/mbx"  # inline comment\n')
-        comment_res = subprocess.run([str(guard), "build"], env=no_env_cache, text=True, capture_output=True)
-        self.assertEqual(comment_res.returncode, 0, comment_res.stderr)
-        trace.unlink()
+        parse_err_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_SETTINGS_FAIL="1"),
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(parse_err_res.returncode, 1)
+        self.assertIn("failed to read cache_dir", parse_err_res.stderr)
 
-        # Duplicate slashes in config.toml cache_dir -> refused instead of skipping mount check.
-        cfg_file.write_text(f'cache_dir = "{fake_volumes}//TestBuildVol/mbx"\n')
-        dup_slash_res = subprocess.run([str(guard), "build"], env=no_env_cache, text=True, capture_output=True)
+        dup_slash_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_MBX_CACHE_DIR=f"{fake_volumes}/TestBuildVol//mbx"),
+            text=True,
+            capture_output=True,
+        )
         self.assertEqual(dup_slash_res.returncode, 1)
         self.assertIn("non-canonical cache_dir", dup_slash_res.stderr)
 
-        # Off-volume [target].root in config.toml -> refused!
-        cfg_file.write_text(
-            f'cache_dir = "{fake_volumes}/TestBuildVol/mbx"\n\n[target]\nroot = "/tmp/off-volume-targets"\n'
+        off_tr_res = subprocess.run(
+            [str(guard), "build"],
+            env=dict(no_env_cache, FAKE_MBX_TARGET_ROOT="/tmp/off-volume-targets"),
+            text=True,
+            capture_output=True,
         )
-        # Update stub stat so probes outside fake_volumes/TestBuildVol return parent dev (100 != 200).
-        stat_stub.write_text(
-            '#!/bin/sh\n'
-            'follow=0\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            '  case "$1" in\n'
-            '    -L) follow=1; shift ;;\n'
-            '    -f) shift 2 ;;\n'
-            '    --) shift; break ;;\n'
-            '    *) break ;;\n'
-            '  esac\n'
-            'done\n'
-            'if [ "$follow" -eq 1 ]; then\n'
-            '  case "$1" in\n'
-            f'    "{fake_volumes}/TestBuildVol"*) printf "%s\\n" "${{FAKE_PROBE_DEV:-$FAKE_VOL_DEV}}" ;;\n'
-            '    *) printf "%s\\n" "$FAKE_PARENT_DEV" ;;\n'
-            '  esac\n'
-            'else\n'
-            '  printf "%s\\n%s\\n" "$FAKE_PARENT_DEV" "$FAKE_VOL_DEV"\n'
-            'fi\n'
-        )
-        off_tr_res = subprocess.run([str(guard), "build"], env=no_env_cache, text=True, capture_output=True)
         self.assertEqual(off_tr_res.returncode, 1)
         self.assertIn("target.root", off_tr_res.stderr)
         self.assertIn("resolves outside mounted volume", off_tr_res.stderr)
         self.assertFalse(trace.exists())
-
-        # Restore clean config.toml and verify mounted volume passes through.
-        cfg_file.write_text(f'cache_dir = "{fake_volumes}/TestBuildVol/mbx"\n')
 
         # 9. Properly mounted volume (distinct st_dev) -> passes through to mbx with exact args.
         ok_res = subprocess.run([str(guard), "build", "--release"], env=base_env, text=True, capture_output=True)
@@ -1256,6 +1296,7 @@ signingMethod = "none"
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertEqual(ok.stderr, "")
         self.assertIn("--quiet-ok", args_log.read_text())
+        self.assertIn(f"--chezmoi-config {self.config}", args_log.read_text())
         self.assertIn("/Volumes/TestBuildVol/mbx", args_log.read_text())
 
         drifted = subprocess.run(

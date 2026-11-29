@@ -62,8 +62,8 @@ class SizeAndTomlParsing(unittest.TestCase):
     profile = "standalone"
 
 [data.mbx]  # inline comment on table header
-    cacheDir = "/Volumes/Caf\u00e9Cache/mbx"  # inline comment
-    maxTotalSize = '40GiB'
+    "cacheDir" = "/Volumes/Caf\u00e9Cache/mbx"  # inline comment
+    'maxTotalSize' = '40GiB'
     minFreeSize = "none"
 
 [data.modules]
@@ -377,6 +377,83 @@ class CheckBuildVolumeTests(unittest.TestCase):
         self.assertEqual(by_name["mbx_cache_dir"]["status"], "warn")
         self.assertEqual(by_name["mbx_budget"]["status"], "warn")
 
+        # Failed `mbx settings get target.root` query must FAIL the check instead of being ignored.
+        buf_out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"MBX_VOLUMES_ROOT": str(self.volumes)}, clear=False),
+            mock.patch.object(
+                MOD,
+                "run_cmd",
+                side_effect=lambda cmd, *, check=False: (
+                    subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        plist_bytes(
+                            {
+                                "MountPoint": str(self.vol),
+                                "FilesystemType": "apfs",
+                                "DeviceIdentifier": "disk9s2",
+                                "APFSContainerReference": "disk9",
+                                "VolumeName": "TestBuildVol",
+                            }
+                        ),
+                        b"",
+                    )
+                    if cmd[:3] == ["diskutil", "info", "-plist"]
+                    else subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        plist_bytes(
+                            {
+                                "Containers": [
+                                    {
+                                        "ContainerReference": "disk9",
+                                        "Volumes": [
+                                            {"DeviceIdentifier": "disk9s2", "Name": "TestBuildVol", "CapacityQuota": 60 * GIB}
+                                        ],
+                                    }
+                                ]
+                            }
+                        ),
+                        b"",
+                    )
+                    if cmd[:4] == ["diskutil", "apfs", "list", "-plist"]
+                    else subprocess.CompletedProcess(cmd, 0, plist_bytes({"Snapshots": []}), b"")
+                    if cmd[:4] == ["diskutil", "apfs", "listSnapshots", "-plist"]
+                    else subprocess.CompletedProcess(cmd, 0, f"[Excluded]  {self.vol}\n".encode(), b"")
+                ),
+            ),
+            mock.patch.object(MOD, "find_mbx_binary", return_value="/fake/mbx"),
+            mock.patch.object(
+                MOD,
+                "query_mbx_setting",
+                side_effect=lambda _b, k: (
+                    (f"{self.vol}/mbx", "")
+                    if k == "cache_dir"
+                    else ("40GiB", "")
+                    if k == "gc.max_total_size"
+                    else (None, "exit status 1")
+                    if k == "target.root"
+                    else ("", "")
+                ),
+            ),
+            mock.patch.object(
+                os,
+                "stat",
+                side_effect=lambda p, *a, **kw: types.SimpleNamespace(
+                    st_dev=100 if os.path.normpath(str(p)) == os.path.normpath(str(self.volumes)) else 200,
+                    st_mode=0o040755,
+                ),
+            ),
+            mock.patch.object(os, "statvfs", return_value=types.SimpleNamespace(f_frsize=4096, f_bavail=(50 * GIB) // 4096)),
+            mock.patch("sys.stdout", buf_out),
+        ):
+            rc_err = MOD.main(["check", "--chezmoi-config", str(self.chezmoi_cfg), "--json"])
+        self.assertEqual(rc_err, 1)
+        data_err = json.loads(buf_out.getvalue())
+        self.assertEqual({c["name"]: c["status"] for c in data_err["checks"]}["mbx_cache_dir"], "fail")
+        self.assertIn("could not read effective target.root", {c["name"]: c["detail"] for c in data_err["checks"]}["mbx_cache_dir"])
+
 
 class SetupAndMigrateTests(unittest.TestCase):
     def setUp(self):
@@ -447,7 +524,7 @@ class SetupAndMigrateTests(unittest.TestCase):
                 state["excluded"] = True
             return subprocess.CompletedProcess(cmd, 0)
 
-        # 1. Dry-run executes nothing.
+        # 1. Dry-run executes nothing; `--quota '60 GiB'` passes exact byte count to diskutil.
         out = io.StringIO()
         with (
             mock.patch.dict(os.environ, {"MBX_VOLUMES_ROOT": str(volumes)}),
@@ -456,10 +533,35 @@ class SetupAndMigrateTests(unittest.TestCase):
             mock.patch.object(os, "stat", side_effect=fake_stat),
             mock.patch("sys.stdout", out),
         ):
-            rc = MOD.main(["setup", "--volume-name", "TestBuildVol", "--chezmoi-config", str(cfg), "--quota", "60GiB"])
+            rc = MOD.main(["setup", "--volume-name", "TestBuildVol", "--chezmoi-config", str(cfg), "--quota", "60 GiB"])
         self.assertEqual(rc, 0)
         self.assertEqual(executed, [])
-        self.assertIn("diskutil apfs addVolume disk9 APFS TestBuildVol -quota 60GiB", out.getvalue())
+        self.assertIn(f"diskutil apfs addVolume disk9 APFS TestBuildVol -quota {60 * GIB}", out.getvalue())
+
+        # 1b. Smaller quota (`30GiB`) recommends a fitting budget (`20GiB`), and rejects `--budget 40GiB`.
+        out_small = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"MBX_VOLUMES_ROOT": str(volumes)}),
+            mock.patch.object(MOD, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(subprocess, "run", side_effect=fake_subproc_run),
+            mock.patch.object(os, "stat", side_effect=fake_stat),
+            mock.patch("sys.stdout", out_small),
+        ):
+            rc_small = MOD.main(["setup", "--volume-name", "TestBuildVol", "--chezmoi-config", str(cfg), "--quota", "30GiB"])
+        self.assertEqual(rc_small, 0)
+        self.assertIn('maxTotalSize = "20GiB"', out_small.getvalue())
+
+        err_bad_budget = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"MBX_VOLUMES_ROOT": str(volumes)}),
+            mock.patch.object(MOD, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch("sys.stderr", err_bad_budget),
+        ):
+            rc_bad_budget = MOD.main(
+                ["setup", "--volume-name", "TestBuildVol", "--chezmoi-config", str(cfg), "--quota", "30GiB", "--budget", "40GiB"]
+            )
+        self.assertEqual(rc_bad_budget, 2)
+        self.assertIn("below volume quota", err_bad_budget.getvalue())
 
         # 2. First-time --apply creates & excludes volume, runs REAL verify_setup_volume, and succeeds BEFORE [data.mbx] exists!
         out2 = io.StringIO()
@@ -475,7 +577,7 @@ class SetupAndMigrateTests(unittest.TestCase):
         self.assertEqual(
             executed,
             [
-                ["sudo", "diskutil", "apfs", "addVolume", "disk9", "APFS", "TestBuildVol", "-quota", "60GiB"],
+                ["sudo", "diskutil", "apfs", "addVolume", "disk9", "APFS", "TestBuildVol", "-quota", str(60 * GIB)],
                 ["sudo", "-v"],
                 ["sudo", "tmutil", "addexclusion", "-v", str(vol)],
             ],
@@ -637,7 +739,7 @@ class SetupAndMigrateTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(
             executed,
-            [["sudo", "diskutil", "apfs", "addVolume", "disk9", "APFS", "TestBuildVol", "-quota", "60GiB"]],
+            [["sudo", "diskutil", "apfs", "addVolume", "disk9", "APFS", "TestBuildVol", "-quota", str(60 * GIB)]],
         )
         self.assertIn("could not identify newly created APFS volume", err.getvalue())
 
@@ -754,6 +856,14 @@ class SetupAndMigrateTests(unittest.TestCase):
 
         (ws / "proj-real-dir/target").mkdir(parents=True)
 
+        # Symlink inside old_cache redirecting outside old_cache must NOT be eligible for removal!
+        outside_dir = self.base / "outside"
+        outside_dir.mkdir()
+        (old_cache / "alias").symlink_to(outside_dir)
+        (ws / "proj-alias-escape").mkdir(parents=True)
+        alias_escape_link = ws / "proj-alias-escape/target"
+        alias_escape_link.symlink_to(old_cache / "alias/missing-leaf")
+
         def fake_mbx_new(_bin, key):
             if key == "cache_dir":
                 return str(self.base / "new-cache"), ""
@@ -850,6 +960,7 @@ class SetupAndMigrateTests(unittest.TestCase):
         self.assertIn("state changed to live", err_apply.getvalue())
         self.assertTrue(live_old_link.is_symlink())
         self.assertTrue(new_link.is_symlink())
+        self.assertTrue(alias_escape_link.is_symlink(), "link escaping old_cache via symlink must be preserved")
         self.assertTrue((ws / "proj-real-dir/target").is_dir())
 
 
