@@ -1,0 +1,114 @@
+{{- if and .bootstrap .modules.tools (ne .chezmoi.os "windows") (not (and (eq .chezmoi.os "darwin") (ne .chezmoi.arch "arm64"))) (hasKey . "mbx") -}}
+{{- $settings := includeTemplate "mbx-settings.tmpl" (dict "mbx" .mbx) | fromJson -}}
+{{- if gt (len $settings) 0 -}}
+#!/bin/bash
+set -euo pipefail
+
+export PATH="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims:$PATH"
+
+mbx_bin="$(command -v mbx || true)"
+if [ -z "$mbx_bin" ] && command -v mise >/dev/null 2>&1; then
+  mbx_bin="$(mise which mbx 2>/dev/null || true)"
+fi
+if [ -z "$mbx_bin" ]; then
+  echo "mbx not found on PATH. Run 'mise install && mise reshim', then retry 'chezmoi apply'." >&2
+  exit 1
+fi
+
+{{- range $key := keys $settings | sortAlpha }}
+{{- $val := index $settings $key }}
+env -u MBX_CARGO_SHIM_MODE "$mbx_bin" settings set -- '{{ replace "'" "'\\''" $key }}' '{{ replace "'" "'\\''" $val }}'
+{{- end }}
+{{- if and (eq .chezmoi.os "darwin") (hasKey $settings "cache_dir") (regexMatch `(?i)^/volumes(/|$)` (index $settings "cache_dir")) }}
+
+# Non-blocking read-only check for macOS APFS volume invariants `mbx doctor` does not cover
+# (mount + hard quota, volume-wide Time Machine exclusion, zero Time Machine snapshots).
+py_bin="$(command -v python3 || true)"
+if [ "$py_bin" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+  py_bin=""
+fi
+if [ -n "$py_bin" ]; then
+  "$py_bin" - '{{ replace "'" "'\\''" (index $settings "cache_dir") }}' <<'PY' || true
+import os, plistlib, shlex, subprocess, sys
+
+cache_dir = sys.argv[1]
+volumes_root = os.path.normpath(os.environ.get("MBX_VOLUMES_ROOT") or "/Volumes")
+if not cache_dir.startswith("/Volumes/") or any(p in (".", "..") for p in cache_dir.split("/")):
+    print(f"warning: mbx cache_dir ({cache_dir}) should use a canonical '/Volumes/<Name>/...' path.", file=sys.stderr)
+    raise SystemExit(0)
+parts = [p for p in cache_dir[len("/Volumes/"):].split("/") if p]
+if not parts:
+    print(f"warning: mbx cache_dir ({cache_dir}) does not name a volume under /Volumes/.", file=sys.stderr)
+    raise SystemExit(0)
+
+def plist_cmd(cmd):
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return plistlib.loads(proc.stdout)
+    except Exception:
+        return None
+
+vol_name = parts[0]
+vol = os.path.join(volumes_root, vol_name)
+if (
+    not os.path.isdir(vol)
+    or os.path.islink(vol)
+    or not os.path.isdir(volumes_root)
+    or os.stat(vol).st_dev == os.stat(volumes_root).st_dev
+):
+    data_info = plist_cmd(["diskutil", "info", "-plist", "/System/Volumes/Data"])
+    container = (data_info or {}).get("APFSContainerReference") or "<container>"
+    print(
+        f"warning: mbx build volume {vol} is not a mounted filesystem; create it with "
+        f"`sudo diskutil apfs addVolume {container} APFS {shlex.quote(vol_name)} -quota 60GiB` "
+        f"(or mount it with `diskutil mount {shlex.quote(vol_name)}`), then run `sudo tmutil addexclusion -v {shlex.quote(vol)}`.",
+        file=sys.stderr,
+    )
+    raise SystemExit(0)
+
+info = plist_cmd(["diskutil", "info", "-plist", vol])
+dev = info.get("DeviceIdentifier") if info else None
+if not info or info.get("FilesystemType") != "apfs":
+    print(f"warning: {vol} is not confirmed as an APFS volume (inspect with `diskutil info {shlex.quote(vol)}`).", file=sys.stderr)
+else:
+    apfs = plist_cmd(["diskutil", "apfs", "list", "-plist"])
+    quota = next(
+        (int(v.get("CapacityQuota") or 0) for c in (apfs or {}).get("Containers", []) for v in c.get("Volumes", []) if v.get("DeviceIdentifier") == dev),
+        None,
+    )
+    if quota == 0:
+        print(f"warning: {vol} ({dev}) has no APFS hard quota; recreate or set a quota so build churn stays bounded.", file=sys.stderr)
+    elif quota is None:
+        print(f"warning: could not verify APFS quota for {vol} ({dev}).", file=sys.stderr)
+
+try:
+    tm = subprocess.run(["tmutil", "isexcluded", vol], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+    tm_ok = tm.returncode == 0 and tm.stdout.strip().startswith("[Excluded]")
+except (OSError, subprocess.TimeoutExpired):
+    tm_ok = False
+if not tm_ok:
+    print(f"warning: {vol} is not excluded from Time Machine; run `sudo tmutil addexclusion -v {shlex.quote(vol)}`.", file=sys.stderr)
+
+snaps = plist_cmd(["diskutil", "apfs", "listSnapshots", "-plist", vol])
+if snaps is None:
+    print(f"warning: could not inspect Time Machine snapshots on {vol} (check with `diskutil apfs listSnapshots {shlex.quote(vol)}`).", file=sys.stderr)
+else:
+    tm_snaps = [s for s in snaps.get("Snapshots", []) if str(s.get("SnapshotName", "")).startswith("com.apple.TimeMachine.")]
+    if tm_snaps:
+        first_uuid = tm_snaps[0].get("SnapshotUUID", "<uuid>")
+        print(
+            f"warning: {len(tm_snaps)} Time Machine snapshot(s) remain on {vol}; inspect with "
+            f"`diskutil apfs listSnapshots {shlex.quote(vol)}` and delete by UUID "
+            f"(e.g. `sudo diskutil apfs deleteSnapshot {dev or shlex.quote(vol)} -uuid {first_uuid} -wait`).",
+            file=sys.stderr,
+        )
+PY
+fi
+{{- end }}
+{{- end }}
+{{- end }}
