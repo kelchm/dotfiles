@@ -10,24 +10,34 @@ description: >
 
 # T3 delegation and orchestration
 
-In T3 Code, **only subagents (`delegate_task`) automatically notify the parent when they finish.** Top-level threads (`t3_thread_launch`, `create_threads`, or an existing thread messaged via `t3_thread_send`) never auto-notify the sender. Whenever you orchestrate work outside a single subagent, choose the right primitive and explicitly close the notification loop.
+In T3 Code, **default to `delegate_task` for agent-to-agent delegation** (reviews, research, parallel tasks, isolated worktree runs, and remote machine work). Only subagents (`delegate_task`) automatically notify the parent when they finish; top-level threads (`t3_thread_launch`, `create_threads`, or an existing thread messaged via `t3_thread_send`) never auto-notify and clutter the user's thread list when created unasked.
 
 ## Choose the right primitive
 
-- **Subagent (`delegate_task`):** Default when you want another agent to do bounded work (research, review, implementation in an isolated worktree, or a pass on another provider/model) and report back to you. Its final message wakes your thread automatically, so you never need to poll or ask it to message your thread back.
-- **New top-level thread (`t3_thread_launch` / `create_threads`):** Use when the user asks for a thread they will work in directly (never silently substitute a subagent), when work belongs to a different T3 project and the user explicitly asks you to launch it there, or when long-lived independent work needs its own user-visible thread, branch, or PR lifecycle.
-- **Existing top-level thread (`t3_thread_send`):** Use when an active or idle thread already owns the relevant checkout, conversation, or PR. Remember that `t3_thread_send` never creates an automatic completion notification back to the caller.
-- **Watchdog scheduled automation (`schedule_task`):** Use when supervising multiple top-level threads, multi-stage pipelines, or long-running async work where a single callback or `t3_thread_wait` is fragile.
+- **Subagent (`delegate_task`) — default:** Use for reviews (including parallel or adversarial cross-vendor reviews), research, bounded implementation in a shared checkout or isolated worktree, and remote machine tasks. Its final message wakes your thread automatically, so do not ask it to call `t3_thread_send` back. Never fall back to `create_threads` / `t3_thread_launch`—or reuse an old child thread via `t3_thread_send` for a new review—if `delegate_task` appears missing or errors (for example after compaction): try `delegate_task` once since T3 tools may load late, and report the unavailability if it still fails.
+- **New top-level thread (`t3_thread_launch` / `create_threads`) — only when asked:** Create a new top-level thread **only** when the user explicitly asks for a new thread (such as a thread they will work in directly—never silently substitute a subagent—or a thread in another T3 project the user asked you to launch). Requests for "parallel", "adversarial", or "second" reviews or workers never mean creating a top-level thread.
+- **Existing top-level thread (`t3_thread_send`):** Use when coordinating with a specific existing top-level thread that already owns that checkout, conversation, or PR. Remember that `t3_thread_send` never creates an automatic completion notification back to the caller.
+- **Watchdog scheduled automation (`schedule_task`):** Use when supervising multiple existing or user-requested top-level threads or long-running multi-stage pipelines where callbacks or `t3_thread_wait` alone are fragile.
 
-## Close the notification loop: always specify how to reply
+## Specify how to reply
 
-A common failure mode is an orchestrator launching or messaging a top-level thread and ending its turn expecting a wakeup that never comes. The inverse also happens: the orchestrator calls `t3_thread_wait` while the target *also* calls `t3_thread_send`, creating duplicate or mid-turn steering noise.
+### 1. Subagent (`delegate_task`) — default
 
-Every prompt you send to another thread must include an explicit reply contract stating **where the answer goes**, **what shape and fields it must include**, and **whether you are waiting on it**. Pick one of these four patterns:
+The delivery channel is already built in—the child's final message wakes your thread automatically.
 
-### 1. Callback to the orchestrator (`t3_thread_send` back)
+- Specify the exact deliverable shape and required fields (e.g. verdict, findings by severity, `path:line` citations, repro evidence, verification commands run).
+- Explicitly tell the child **not** to call `t3_thread_send` back to your thread: calling `t3_thread_send` from a subagent wakes the parent twice (once on the send, once on child completion).
+- Delegated children never start PR watches (`watch_pull_request`) and must end PR work with `PR <full URL>, head <SHA>, checks and reviews <state>`.
 
-Use this when you launch or message one or more top-level threads and want to end your turn (or keep doing other work) and get woken up asynchronously when the target finishes.
+### Top-level cross-thread reply contracts
+
+When you **do** message an existing top-level thread or launch a user-requested top-level thread, it will never notify you on its own. A common failure mode is ending your turn expecting a wakeup that never comes—or calling `t3_thread_wait` while the target *also* calls `t3_thread_send`, creating duplicate or mid-turn steering noise.
+
+Every prompt you send to a top-level thread must include an explicit reply contract stating **where the answer goes**, **what shape and fields it must include**, and **whether you are waiting on it**. Pick one of these three patterns:
+
+### 2. Callback to the orchestrator (`t3_thread_send` back)
+
+Use this when you message an existing top-level thread (or launch a user-requested one) and want to end your turn or keep doing other work and get woken up asynchronously when the target finishes.
 
 - Call `t3_thread_configure` with no arguments to get your exact `threadId`—never guess it. Across linked environments (`t3_environment_links`), include your `environmentId` as well.
 - Tell the target the exact `threadId` to reply to, which `t3_thread_send` mode to use (`mode: "auto"` to wake or steer, or `mode: "queue"` to start a clean follow-up turn), what facts to include, and whether to settle its own thread (`t3_thread_organize`) when done.
@@ -38,9 +48,9 @@ Use this when you launch or message one or more top-level threads and want to en
 When finished, send a concise summary back to my thread (`<orchestrator-threadId>`) using `t3_thread_send` with `mode: "auto"`. Include the PR URL, head SHA, verification results, and any blockers or open questions. Leave your thread open for review (do not settle it).
 ```
 
-### 2. Caller waits and reads (`t3_thread_wait` / `t3_thread_read`)
+### 3. Caller waits and reads (`t3_thread_wait` / `t3_thread_read`)
 
-Use this when you are staying in the loop for the result or want structured data back via `outputSchema`.
+Use this when you are staying in the loop for a top-level thread's result or want structured data back via `outputSchema`.
 
 - Call `t3_thread_wait` on the target thread (set `untilDelegatedWorkSettled: true` if the target may run its own subagents; if you passed `outputSchema` on `t3_thread_send`, set `untilOutput: true` so the target returns JSON via `t3_submit_output`).
 - Tell the target to put its answer in the final message of its turn (or `t3_submit_output`) and **not** to call `t3_thread_send` back to you.
@@ -51,9 +61,9 @@ Use this when you are staying in the loop for the result or want structured data
 Answer in the final message of this turn with your verdict, the exact files and lines checked, and test output. Do not call `t3_thread_send` back to my thread; I am waiting on this turn with `t3_thread_wait` and will read your response here.
 ```
 
-### 3. Fire-and-forget (nobody waiting; user reads it)
+### 4. Fire-and-forget (nobody waiting; user reads it)
 
-Use this when kicking off independent work or handing off a task that the user will inspect directly in the target thread.
+Use this when kicking off a user-requested top-level thread or handing off work that the user will inspect directly in the target thread.
 
 - State explicitly that nobody is waiting on the turn, what the final message should summarize for the user, and whether the thread should stay open or settle.
 
@@ -63,20 +73,13 @@ Use this when kicking off independent work or handing off a task that the user w
 End your turn with a short summary: the PR link, files changed, and anything you chose not to do. Nobody is waiting on this turn; the user will read your reply here. Do not merge.
 ```
 
-### 4. Subagent (`delegate_task`)
-
-The delivery channel is already built in—the child's final message wakes your thread automatically.
-
-- Specify the exact deliverable shape and required fields (e.g. findings by severity, file:line citations, verification commands run).
-- Tell the child not to call `t3_thread_send` on your thread. Remember that delegated children never start PR watches (`watch_pull_request`) and must end PR work with `PR <full URL>, head <SHA>, checks and reviews <state>`.
-
 ## Watchdog scheduled automations
 
 When supervising long-running or multi-thread orchestration, a **watchdog scheduled task** (`schedule_task`) is often more reliable than hoping every top-level thread remembers to call back or holding a turn open on `t3_thread_wait`.
 
 ### When a watchdog fits
 
-- You fanned out work across several top-level threads (especially across projects or linked machines) and need periodic supervision until all of them finish.
+- You are coordinating several existing or user-requested top-level threads (especially across projects or linked machines) and need periodic supervision until all of them finish.
 - A multi-stage workflow needs to detect when stage N settles, inspect results, and trigger stage N+1 or wake the orchestrator.
 - You want a safety net against stalled runs, failed turns, pending user requests, or a top-level thread that finishes without calling back.
 
@@ -112,7 +115,7 @@ On each run:
 ## Briefing, runtime mode, and effort
 
 - **Self-contained prompts:** `delegate_task` and `t3_thread_launch` start without parent conversation history. State the goal, repo/branch/files, constraints, verification steps, and the reply contract directly in the brief.
-- **Routine review delegates:** Let them inherit the parent's runtime mode and state the read-only scope in the brief. Supervised mode (`approval-required`) prompts for approvals rather than enforcing read-only access, so reserve it for when the user explicitly asks for supervision.
+- **Routine review delegates:** Every new review or re-check should be a fresh `delegate_task` (not `t3_thread_send` to an old child thread and not a new top-level thread via `create_threads`). Let routine review delegates inherit the parent's runtime mode and state the read-only scope in the brief; supervised mode (`approval-required`) prompts for approvals rather than enforcing read-only access, so reserve it for when the user explicitly asks for supervision.
 - **Effort and model choice:** Follow the global model table and effort agreement—choose effort from the task, not the model, and set it explicitly in `target.options` on every `delegate_task` call (including on Pi, even when delegating to your own model).
 - **Cross-project boundaries:** Follow the working agreement—never edit or create a worktree for a repository belonging to another T3 project from the current project. Stop with a short handoff, and launch a thread in the other project only when explicitly asked (including a reply contract if you do).
 - **Thread references:** In user-facing replies and cross-thread summaries, refer to threads by their `link` verbatim, never a bare ID or plain title.
