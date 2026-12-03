@@ -620,6 +620,16 @@ signingMethod = "none"
         for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "gui-testing").resolve(), skill.resolve())
 
+    def test_t3_delegation_skill_is_deployed_to_all_harnesses(self):
+        self.configure("standalone")
+        self.apply()
+        skill = self.home / ".agents/skills/t3-delegation"
+        self.assertTrue((skill / "SKILL.md").is_file())
+        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+            self.assertEqual((self.home / harness / "t3-delegation").resolve(), skill.resolve())
+        for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
+            self.assertIn("t3-delegation", (self.home / target).read_text())
+
     def test_antigravity_instructions_and_skills_preserve_local_state(self):
         self.configure("standalone")
         config_json = self.seed(".gemini/config/config.json", '{"plugins":{"swarm":{"enabled":true}}}\n')

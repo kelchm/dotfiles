@@ -18,9 +18,7 @@
 
 - Review across labs. For a consequential review, use a model from a different vendor than the one that wrote the work. Same-model review is fine for a quick sanity check.
 - Choose effort from the task, not the model. A clear, bounded task needs little; ambiguous, risky, or verification-heavy work needs more. When in doubt, go higher. Set it explicitly when you delegate: left unset, it falls back to a default, often medium. If the output misses the bar, raise the effort on the same model first; if it still misses, redo the work with a smarter model. Don't stop to ask.
-- When you ask another thread or agent to do something, tell it how to reply: where the answer should go, in what shape, and whether you are waiting on it. For example: "Answer in the final message of this turn; I'm waiting on it and will read it from your thread."
-- In T3, let routine review delegates inherit the parent's runtime mode and state the read-only scope in the brief. Supervised mode prompts for approvals rather than enforcing read-only access, so reserve it for when the user explicitly asks for supervision.
-- When the user asks for a T3 thread they will work in directly, create a normal top-level thread rather than silently substituting a subagent.
+- In T3, consult `t3-delegation` before delegating work, launching or messaging another thread, or orchestrating multi-thread runs. Only subagents (`delegate_task`) automatically notify the parent when they finish—top-level threads never do—so every cross-thread request must state how to reply (callback via `t3_thread_send` with your thread ID, caller waits via `t3_thread_wait`, or nobody waiting) and what to include.
 - Before asking the user to sign in to a T3 browser, open the tab in a thread they can reach and verify its state. If thread or profile scoping prevents that, say so and establish a reachable normal thread first.
 
 ## Pull requests
