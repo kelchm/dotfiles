@@ -13,6 +13,7 @@
   - Before writing anything personal or private into a public repo, get the user's explicit confirmation, or suggest a private repo they name.
   - If you find saved harness memory, mention it and leave it in place. `harness-memory` covers sorting it.
 - For Rust builds, use plain `cargo` (which routes through `mbx` where enabled) instead of overriding `CARGO_TARGET_DIR` or `--target-dir` to scratch paths; keeping builds inside `mbx`'s managed targets preserves cache reuse and, on macOS machines with a dedicated excluded build volume, keeps churn out of Time Machine snapshots.
+- Before running, writing, or adapting SSH commands or scripts (even locally before live host access), consult `remote-hosts`. Never open rapid fresh SSH connections in a loop—repeated port-22 connections trip network IDS port-scan thresholds; batch steps into one `ssh` call, run bounded loops on the host, or multiplex with `-o ControlMaster=auto -o ControlPath=~/.ssh/cm-%C -o ControlPersist=5m`, audit copied or pre-written scripts before running them, and space post-reboot SSH probes at least 30s apart.
 
 ## Delegation
 
