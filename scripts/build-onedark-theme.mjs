@@ -121,7 +121,10 @@ const colors = {
   updateForeground: P.blue,
   updateSurface: surfaceOf(P.blue),
 
-  accentSurface: P.hover,
+  // P.hover equals surfaceRaised, so the slash-menu highlight on the composer
+  // drawer was ~1.03:1, and P.selected equals the popover surface. A blue tint
+  // (One Dark's focused-list look) reads ~1.45:1 on the drawer, ~1.27:1 on popovers.
+  accentSurface: mix(P.raised, P.blue, 0.22),
   accentSurfaceForeground: P.uiText,
   messageSurface: P.raised,
   messageForeground: P.uiText,
