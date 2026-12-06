@@ -19,7 +19,7 @@
 
 - Review across labs. For a consequential review, use a model from a different vendor than the one that wrote the work. Same-model review is fine for a quick sanity check.
 - Choose effort from the task, not the model. A clear, bounded task needs little; ambiguous, risky, or verification-heavy work needs more. When in doubt, go higher. Set it explicitly when you delegate: left unset, it falls back to a default, often medium. If the output misses the bar, raise the effort on the same model first; if it still misses, redo the work with a smarter model. Don't stop to ask.
-- In T3, consult `t3-delegation` before delegating work, launching or messaging another thread, or orchestrating multi-thread runs. Default to `delegate_task` for reviews, research, and parallel workers—reserve new top-level threads for when the user asks for one—and whenever you do message or launch a top-level thread (which never auto-notifies), state how to reply and what to include.
+- In T3, consult `t3-delegation` before delegating work, launching or messaging another thread, or orchestrating multi-thread runs. Default to `delegate_task` for reviews, research, and parallel workers—reserve new top-level threads for when the user asks for one—and whenever you do message or launch a top-level thread (which never auto-notifies), state how to reply and what to include. Never pass `delegatedFrom` or `workflowRun` to `t3_thread_launch` (internal fields that orphan and hide the thread across linked environments).
 - Before asking the user to sign in to a T3 browser, open the tab in a thread they can reach and verify its state. If thread or profile scoping prevents that, say so and establish a reachable normal thread first.
 
 ## Pull requests
