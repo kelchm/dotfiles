@@ -315,6 +315,8 @@ minimum_release_age = "24h"
                 self.assertIn(".gemini/AGENTS.md", managed)
                 self.assertIn(".gemini/config/skills/pr-monitor", managed)
                 self.assertIn(".gemini/config/skills/reverse-engineer-anything", managed)
+                self.assertIn(".pi/agent/extensions/spark.ts", managed)
+                self.assertIn(".pi/agent/extensions/talaria.ts", managed)
                 self.assertFalse(any("/tests/" in target for target in managed))
                 self.assertFalse(any("build-onedark-theme" in target for target in managed))
                 self.assertEqual(".bashrc" in managed, platform != "windows")
