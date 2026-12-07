@@ -1,0 +1,29 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Keep machine-owned Claude settings; set top-level autoCompactWindow to 1000000
+     so per-model, project, CLI flag, T3 Code, and shell overrides keep working.
+     Preserve original bytes once compliant. */ -}}
+{{- $original := .chezmoi.stdin -}}
+{{- $config := fromJsonc ($original | trim | default "{}") -}}
+{{- $changed := false -}}
+{{- if kindIs "map" $config -}}
+  {{- $compliant := false -}}
+  {{- if hasKey $config "autoCompactWindow" -}}
+    {{- $current := get $config "autoCompactWindow" -}}
+    {{- if kindIs "float64" $current -}}
+      {{- $compliant = eq $current 1000000.0 -}}
+    {{- else if kindIs "int" $current -}}
+      {{- $compliant = eq $current 1000000 -}}
+    {{- else if kindIs "int64" $current -}}
+      {{- $compliant = eq $current (int64 1000000) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if not $compliant -}}
+    {{- $_ := set $config "autoCompactWindow" 1000000 -}}
+    {{- $changed = true -}}
+  {{- end -}}
+{{- end -}}
+{{- if $changed -}}
+{{ $config | toPrettyJson }}
+{{- else -}}
+{{ $original }}
+{{- end -}}
