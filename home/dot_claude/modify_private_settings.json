@@ -1,29 +1,25 @@
 {{- /* chezmoi:modify-template */ -}}
-{{- /* Keep machine-owned Claude settings and unrelated env keys; ensure
-     CLAUDE_CODE_AUTO_COMPACT_WINDOW is set. Preserve original bytes once compliant. */ -}}
+{{- /* Keep machine-owned Claude settings; set top-level autoCompactWindow to 1000000
+     so per-model, project, CLI flag, T3 Code, and shell overrides keep working.
+     Preserve original bytes once compliant. */ -}}
 {{- $original := .chezmoi.stdin -}}
 {{- $config := fromJsonc ($original | trim | default "{}") -}}
 {{- $changed := false -}}
 {{- if kindIs "map" $config -}}
-  {{- $hasEnv := hasKey $config "env" -}}
-  {{- $rawEnv := get $config "env" -}}
-  {{- if or (not $hasEnv) (kindIs "invalid" $rawEnv) (kindIs "map" $rawEnv) -}}
-    {{- $env := dict -}}
-    {{- if and $hasEnv (kindIs "map" $rawEnv) -}}
-      {{- $env = $rawEnv -}}
+  {{- $compliant := false -}}
+  {{- if hasKey $config "autoCompactWindow" -}}
+    {{- $current := get $config "autoCompactWindow" -}}
+    {{- if kindIs "float64" $current -}}
+      {{- $compliant = eq $current 1000000.0 -}}
+    {{- else if kindIs "int" $current -}}
+      {{- $compliant = eq $current 1000000 -}}
+    {{- else if kindIs "int64" $current -}}
+      {{- $compliant = eq $current (int64 1000000) -}}
     {{- end -}}
-    {{- $compliant := false -}}
-    {{- if hasKey $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" -}}
-      {{- $current := get $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" -}}
-      {{- if kindIs "string" $current -}}
-        {{- $compliant = eq $current "1000000" -}}
-      {{- end -}}
-    {{- end -}}
-    {{- if not $compliant -}}
-      {{- $_ := set $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "1000000" -}}
-      {{- $_ := set $config "env" $env -}}
-      {{- $changed = true -}}
-    {{- end -}}
+  {{- end -}}
+  {{- if not $compliant -}}
+    {{- $_ := set $config "autoCompactWindow" 1000000 -}}
+    {{- $changed = true -}}
   {{- end -}}
 {{- end -}}
 {{- if $changed -}}

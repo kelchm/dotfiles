@@ -1111,19 +1111,18 @@ signingMethod = "none"
         self.assertTrue(settings.exists())
         if os.name != "nt":
             self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(
-            json.loads(settings.read_text()),
-            {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"}},
-        )
-        self.assertTrue(settings.read_text().endswith("}\n"))
-        self.assertFalse(settings.read_text().endswith("\n\n"))
+        text = settings.read_text()
+        self.assertEqual(json.loads(text), {"autoCompactWindow": 1000000})
+        self.assertIs(type(json.loads(text)["autoCompactWindow"]), int)
+        self.assertTrue(text.endswith("}\n"))
+        self.assertFalse(text.endswith("\n\n"))
         first = settings.read_bytes()
         self.apply()
         self.assertEqual(settings.read_bytes(), first)
         self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
         self.chezmoi("verify", str(settings))
 
-    def test_claude_settings_merge_preserves_local_settings_and_env(self):
+    def test_claude_settings_merge_preserves_local_settings(self):
         self.configure("standalone")
         settings = self.seed(
             ".claude/settings.json",
@@ -1131,10 +1130,9 @@ signingMethod = "none"
                 {
                     "model": "opus[1m]",
                     "effortLevel": "high",
-                    "env": {
-                        "KEEP_ME": "yes",
-                        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
-                    },
+                    "autoCompactWindow": 400000,
+                    "env": {"KEEP_ME": "yes"},
+                    "modelSettings": {"claude-haiku-5-5": {"autoCompactWindow": 200000}},
                     "enabledPlugins": {"rust-analyzer-lsp@claude-plugins-official": True},
                 },
                 indent=2,
@@ -1145,9 +1143,11 @@ signingMethod = "none"
         data = json.loads(settings.read_text())
         self.assertEqual(data["model"], "opus[1m]")
         self.assertEqual(data["effortLevel"], "high")
+        self.assertEqual(data["autoCompactWindow"], 1000000)
+        self.assertIs(type(data["autoCompactWindow"]), int)
+        self.assertEqual(data["env"], {"KEEP_ME": "yes"})
+        self.assertEqual(data["modelSettings"], {"claude-haiku-5-5": {"autoCompactWindow": 200000}})
         self.assertEqual(data["enabledPlugins"], {"rust-analyzer-lsp@claude-plugins-official": True})
-        self.assertEqual(data["env"]["KEEP_ME"], "yes")
-        self.assertEqual(data["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000")
         if os.name != "nt":
             self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
@@ -1155,35 +1155,34 @@ signingMethod = "none"
 
     def test_claude_settings_keeps_compliant_file_byte_for_byte(self):
         self.configure()
-        original = '{"model":"opus[1m]","env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","Z":"1"}}'
+        original = '{"model":"opus[1m]","autoCompactWindow":1000000,"env":{"Z":"1"}}'
         settings = self.seed(".claude/settings.json", original)
         self.apply()
         self.assertEqual(settings.read_text(), original)
 
-    def test_claude_settings_handles_missing_null_numeric_and_non_object_env(self):
+    def test_claude_settings_replaces_non_compliant_values_and_tolerates_non_object_root(self):
         self.configure()
         settings = self.home / ".claude/settings.json"
         for initial in [
             '{"model": "opus[1m]"}\n',
-            '{"model": "opus[1m]", "env": null}\n',
-            '{"model": "opus[1m]", "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": 1000000}}\n',
+            '{"model": "opus[1m]", "autoCompactWindow": null}\n',
+            '{"model": "opus[1m]", "autoCompactWindow": "1000000"}\n',
+            '{"model": "opus[1m]", "autoCompactWindow": 1000000.5}\n',
+            '{"model": "opus[1m]", "autoCompactWindow": true}\n',
         ]:
             with self.subTest(initial=initial):
                 self.seed(".claude/settings.json", initial)
                 self.apply()
                 data = json.loads(settings.read_text())
                 self.assertEqual(data["model"], "opus[1m]")
-                self.assertEqual(data["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000")
+                self.assertEqual(data["autoCompactWindow"], 1000000)
+                self.assertIs(type(data["autoCompactWindow"]), int)
 
-        for malformed in [
-            '{"model": "opus[1m]", "env": "not-an-object"}\n',
-            '{"model": "opus[1m]", "env": ["bad"]}\n',
-        ]:
-            with self.subTest(malformed=malformed):
-                self.seed(".claude/settings.json", malformed)
-                self.apply()
-                self.assertEqual(settings.read_text(), malformed)
-                self.assertTrue((self.home / ".gitconfig").exists())
+        non_object = '["unexpected"]\n'
+        self.seed(".claude/settings.json", non_object)
+        self.apply()
+        self.assertEqual(settings.read_text(), non_object)
+        self.assertTrue((self.home / ".gitconfig").exists())
 
     def test_claude_settings_respects_agents_module_and_all_platforms(self):
         self.configure(modules={"agents": False})
