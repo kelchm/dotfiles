@@ -6,7 +6,7 @@ A profile supplies module defaults on initialization. Every resulting switch is 
 | --- | --- | --- | --- |
 | `desktop` | Personal Hyprland input/appearance overrides (Omarchy only) | Off | Off |
 | `git` | Personal Git include, its include block, and a bounded 1Password block in SSH config (the `git` module owns both) | On | On |
-| `agents` | Shared instructions/skills and the OpenCode Go provider invariant | On | On |
+| `agents` | Shared instructions/skills, the OpenCode Go provider invariant, and Claude's auto-compact window | On | On |
 | `tools` | mise harnesses, gh, uv, `mbx` Cargo wrapper (except Intel macOS), updater environment, harness update task; on macOS, `hidden-display` helper | On | On |
 | `runtimes` | Global Node LTS, Python 3.12, Python environment and Rust version-file settings | On | Off |
 | `tools-re` | REA CLI, Ghidra on macOS, and local skill when `agents` is enabled | Off | Off |
@@ -83,7 +83,9 @@ On a change, the merge serializes TOML and removes comments. Once compliant, the
 
 OpenCode's merge rule enables `opencode-go` when there is an allowlist and removes it from a denylist. Existing `opencode.json` and `opencode.jsonc` are both supported; missing files are left missing, so apply does not add a second global config. Local providers and default models stay local. A changed JSONC file is normalized to JSON; an already-compliant file keeps its comments. Connect providers once per machine; credentials are never in the repo.
 
-Antigravity, Claude, Codex, and Pi render the shared working agreements into their own global instructions (`~/.gemini/AGENTS.md` for Antigravity, which T3 Code also mirrors into each Antigravity instance profile). Grok has no file here; it reads `~/.claude/CLAUDE.md` through its Claude compatibility, so it also gets the Claude-only sections. Skills have one copy in `~/.agents/skills` and relative links for Antigravity (`~/.gemini/config/skills`), Claude, Codex, and Pi. `gh-stack` is GitHub's own skill, downloaded at the commit of the extension release pinned in `.chezmoidata.toml`. Skill directories are additive: Omarchy's existing skill links and Codex's built-in `.system` directory remain in place. Agent settings, credentials, sessions, Antigravity plugins/MCP config, Pi model definitions, and OpenCode local providers remain machine-owned. The exceptions are local inference hosts: `~/.pi/agent/extensions/spark.ts` (home-lab Sparks) and `~/.pi/agent/extensions/talaria.ts` (Talaria) list whichever model each serves and register nothing when unreachable.
+Claude's merge rule (`~/.claude/settings.json`, mode `0600`) sets `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `"1000000"`, creating the file if absent while preserving all other settings and `env` entries. Once compliant, the original file is kept byte-for-byte.
+
+Antigravity, Claude, Codex, and Pi render the shared working agreements into their own global instructions (`~/.gemini/AGENTS.md` for Antigravity, which T3 Code also mirrors into each Antigravity instance profile). Grok has no file here; it reads `~/.claude/CLAUDE.md` through its Claude compatibility, so it also gets the Claude-only sections. Skills have one copy in `~/.agents/skills` and relative links for Antigravity (`~/.gemini/config/skills`), Claude, Codex, and Pi. `gh-stack` is GitHub's own skill, downloaded at the commit of the extension release pinned in `.chezmoidata.toml`. Skill directories are additive: Omarchy's existing skill links and Codex's built-in `.system` directory remain in place. Other agent settings, credentials, sessions, Antigravity plugins/MCP config, Pi model definitions, and OpenCode local providers remain machine-owned. The exceptions are local inference hosts: `~/.pi/agent/extensions/spark.ts` (home-lab Sparks) and `~/.pi/agent/extensions/talaria.ts` (Talaria) list whichever model each serves and register nothing when unreachable.
 
 ## Reverse engineering
 

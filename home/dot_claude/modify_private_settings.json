@@ -1,0 +1,33 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Keep machine-owned Claude settings and unrelated env keys; ensure
+     CLAUDE_CODE_AUTO_COMPACT_WINDOW is set. Preserve original bytes once compliant. */ -}}
+{{- $original := .chezmoi.stdin -}}
+{{- $config := fromJsonc ($original | trim | default "{}") -}}
+{{- $changed := false -}}
+{{- if kindIs "map" $config -}}
+  {{- $hasEnv := hasKey $config "env" -}}
+  {{- $rawEnv := get $config "env" -}}
+  {{- if or (not $hasEnv) (kindIs "invalid" $rawEnv) (kindIs "map" $rawEnv) -}}
+    {{- $env := dict -}}
+    {{- if and $hasEnv (kindIs "map" $rawEnv) -}}
+      {{- $env = $rawEnv -}}
+    {{- end -}}
+    {{- $compliant := false -}}
+    {{- if hasKey $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" -}}
+      {{- $current := get $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" -}}
+      {{- if kindIs "string" $current -}}
+        {{- $compliant = eq $current "1000000" -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if not $compliant -}}
+      {{- $_ := set $env "CLAUDE_CODE_AUTO_COMPACT_WINDOW" "1000000" -}}
+      {{- $_ := set $config "env" $env -}}
+      {{- $changed = true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $changed -}}
+{{ $config | toPrettyJson }}
+{{- else -}}
+{{ $original }}
+{{- end -}}

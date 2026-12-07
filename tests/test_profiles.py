@@ -1104,6 +1104,101 @@ signingMethod = "none"
         claude_md = self.chezmoi("cat", str(self.home / ".claude/CLAUDE.md")).stdout
         self.assertIn("CARGO_TARGET_DIR", claude_md)
 
+    def test_claude_settings_creates_private_file_when_absent(self):
+        self.configure()
+        self.apply()
+        settings = self.home / ".claude/settings.json"
+        self.assertTrue(settings.exists())
+        if os.name != "nt":
+            self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            json.loads(settings.read_text()),
+            {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"}},
+        )
+        self.assertTrue(settings.read_text().endswith("}\n"))
+        self.assertFalse(settings.read_text().endswith("\n\n"))
+        first = settings.read_bytes()
+        self.apply()
+        self.assertEqual(settings.read_bytes(), first)
+        self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
+        self.chezmoi("verify", str(settings))
+
+    def test_claude_settings_merge_preserves_local_settings_and_env(self):
+        self.configure("standalone")
+        settings = self.seed(
+            ".claude/settings.json",
+            json.dumps(
+                {
+                    "model": "opus[1m]",
+                    "effortLevel": "high",
+                    "env": {
+                        "KEEP_ME": "yes",
+                        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+                    },
+                    "enabledPlugins": {"rust-analyzer-lsp@claude-plugins-official": True},
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        self.apply()
+        data = json.loads(settings.read_text())
+        self.assertEqual(data["model"], "opus[1m]")
+        self.assertEqual(data["effortLevel"], "high")
+        self.assertEqual(data["enabledPlugins"], {"rust-analyzer-lsp@claude-plugins-official": True})
+        self.assertEqual(data["env"]["KEEP_ME"], "yes")
+        self.assertEqual(data["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000")
+        if os.name != "nt":
+            self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
+        self.chezmoi("verify", str(settings))
+
+    def test_claude_settings_keeps_compliant_file_byte_for_byte(self):
+        self.configure()
+        original = '{"model":"opus[1m]","env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","Z":"1"}}'
+        settings = self.seed(".claude/settings.json", original)
+        self.apply()
+        self.assertEqual(settings.read_text(), original)
+
+    def test_claude_settings_handles_missing_null_numeric_and_non_object_env(self):
+        self.configure()
+        settings = self.home / ".claude/settings.json"
+        for initial in [
+            '{"model": "opus[1m]"}\n',
+            '{"model": "opus[1m]", "env": null}\n',
+            '{"model": "opus[1m]", "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": 1000000}}\n',
+        ]:
+            with self.subTest(initial=initial):
+                self.seed(".claude/settings.json", initial)
+                self.apply()
+                data = json.loads(settings.read_text())
+                self.assertEqual(data["model"], "opus[1m]")
+                self.assertEqual(data["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000")
+
+        for malformed in [
+            '{"model": "opus[1m]", "env": "not-an-object"}\n',
+            '{"model": "opus[1m]", "env": ["bad"]}\n',
+        ]:
+            with self.subTest(malformed=malformed):
+                self.seed(".claude/settings.json", malformed)
+                self.apply()
+                self.assertEqual(settings.read_text(), malformed)
+                self.assertTrue((self.home / ".gitconfig").exists())
+
+    def test_claude_settings_respects_agents_module_and_all_platforms(self):
+        self.configure(modules={"agents": False})
+        existing = '{"model": "local"}\n'
+        settings = self.seed(".claude/settings.json", existing)
+        self.apply()
+        self.assertEqual(settings.read_text(), existing)
+
+        for platform, profile in [("darwin", "standalone"), ("linux", "omarchy"), ("windows", "standalone")]:
+            with self.subTest(platform=platform, profile=profile):
+                self.platform = platform
+                self.configure(profile)
+                managed = self.chezmoi("managed").stdout.splitlines()
+                self.assertIn(".claude/settings.json", managed)
+
 
 if __name__ == "__main__":
     unittest.main()
