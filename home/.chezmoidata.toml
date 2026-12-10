@@ -54,6 +54,9 @@ agents = [
     ".config/opencode/**",
 ]
 tools = [
+    ".colima",
+    ".colima/_templates",
+    ".colima/_templates/default.yaml",
     ".config/mise",
     ".config/mise/**",
     ".local/share/hidden-display",
@@ -112,6 +115,9 @@ packages = [
 
 [dotfiles.platformPaths]
 darwin = [
+    ".colima",
+    ".colima/_templates",
+    ".colima/_templates/default.yaml",
     ".config/reverse-engineering",
     ".config/reverse-engineering/**",
     ".config/packages/Brewfile",

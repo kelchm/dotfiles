@@ -1,0 +1,141 @@
+# Managed by chezmoi (kelchm/dotfiles) for macOS Colima disk hygiene.
+# Keep all Colima 0.10.3 defaults explicit: omitted booleans/strings zero-value
+# when Colima unmarshals this template for new profiles.
+
+cpu: 4
+disk: 60
+memory: 8
+arch: host
+runtime: docker
+modelRunner: docker
+hostname: ""
+
+kubernetes:
+  enabled: false
+  version: v1.35.0+k3s1
+  k3sArgs:
+    - --disable=traefik
+  port: 0
+
+autoActivate: true
+
+network:
+  address: false
+  mode: shared
+  interface: en0
+  preferredRoute: false
+  dns: []
+  dnsHosts:
+    host.docker.internal: host.lima.internal
+  hostAddresses: false
+  gatewayAddress: 192.168.5.2
+
+forwardAgent: false
+
+# Docker daemon configuration mapped directly to /etc/docker/daemon.json.
+# Docker 29 enforces the explicit `policy` array below when present (preventing
+# BuildKit from falling back to 80% of disk, e.g. 102.4 GiB on 140 GiB disks).
+# Each rule sets both keepStorage (reservedSpace) and maxUsedSpace so caps hold
+# across Docker versions; defaultKeepStorage/defaultMaxUsedSpace act as fallback
+# defaults if `policy` is ever removed.
+docker:
+  builder:
+    gc:
+      enabled: true
+      defaultKeepStorage: "15GB"
+      defaultMaxUsedSpace: "15GB"
+      policy:
+        - keepStorage: "2GB"
+          maxUsedSpace: "2GB"
+          filter:
+            - "until=48h"
+            - "type=source.local"
+        - keepStorage: "5GB"
+          maxUsedSpace: "5GB"
+          filter:
+            - "until=168h"
+        - keepStorage: "10GB"
+          maxUsedSpace: "10GB"
+        - keepStorage: "5GB"
+          maxUsedSpace: "15GB"
+          minFreeSpace: "10GB"
+          all: true
+
+vmType: vz
+portForwarder: ssh
+rosetta: false
+binfmt: true
+nestedVirtualization: false
+mountType: virtiofs
+mountInotify: false
+cpuType: ""
+
+# Custom provision script executed on VM startup (idempotent).
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+
+      mkdir -p /usr/local/sbin /etc/systemd/system
+
+      cat <<'EOF' > /usr/local/sbin/colima-docker-hygiene
+      #!/bin/sh
+      set -eu
+
+      if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        docker container prune -f --filter "until=168h" || echo "colima-docker-hygiene: container prune failed" >&2
+        docker image prune -f --filter "until=168h" || echo "colima-docker-hygiene: image prune failed" >&2
+      fi
+
+      if command -v fstrim >/dev/null 2>&1; then
+        trim_rc=0
+        for mnt in /mnt/lima-colima /mnt/lima-colima-*; do
+          if [ -d "$mnt" ] && mountpoint -q "$mnt"; then
+            fstrim -v "$mnt" || {
+              trim_rc=$?
+              echo "colima-docker-hygiene: fstrim failed on $mnt" >&2
+            }
+          fi
+        done
+        [ "$trim_rc" -eq 0 ] || exit "$trim_rc"
+      fi
+      EOF
+      chmod 0755 /usr/local/sbin/colima-docker-hygiene
+
+      cat <<'EOF' > /etc/systemd/system/colima-docker-hygiene.service
+      [Unit]
+      Description=Prune stale Docker containers/dangling images and trim Colima data disks
+      After=local-fs.target docker.service
+      Wants=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/colima-docker-hygiene
+      EOF
+
+      cat <<'EOF' > /etc/systemd/system/colima-docker-hygiene.timer
+      [Unit]
+      Description=Daily and post-boot Docker hygiene and fstrim for Colima
+
+      [Timer]
+      OnBootSec=5min
+      OnUnitActiveSec=24h
+      RandomizedDelaySec=5min
+
+      [Install]
+      WantedBy=timers.target
+      EOF
+
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload
+        systemctl enable --now colima-docker-hygiene.timer
+      fi
+
+sshConfig: true
+sshPort: 0
+mounts: []
+diskImage: ""
+forceDiskImage: false
+rootDisk: 20
+env: {}

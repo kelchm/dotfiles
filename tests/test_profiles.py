@@ -1198,6 +1198,59 @@ signingMethod = "none"
                 managed = self.chezmoi("managed").stdout.splitlines()
                 self.assertIn(".claude/settings.json", managed)
 
+    def test_colima_template_scoping_and_agent_instructions(self):
+        target = ".colima/_templates/default.yaml"
+        for platform in ["darwin", "linux", "windows"]:
+            for tools_enabled in [False, True]:
+                with self.subTest(platform=platform, tools=tools_enabled):
+                    self.platform = platform
+                    self.configure(
+                        "standalone",
+                        bootstrap=False,
+                        modules={"tools": tools_enabled, "runtimes": False, "tools-re": False},
+                    )
+                    managed = self.chezmoi("managed").stdout.splitlines()
+                    expect = platform == "darwin" and tools_enabled
+                    self.assertEqual(target in managed, expect)
+                    if not expect:
+                        self.assertNotIn(".colima", managed)
+                        self.assertNotIn(".colima/_templates", managed)
+
+        self.platform = "darwin"
+        self.arch = "arm64"
+        self.configure("standalone")
+        self.apply()
+
+        default_yaml = (self.home / target).read_text()
+        self.assertIn("vmType: vz", default_yaml)
+        self.assertIn("mountType: virtiofs", default_yaml)
+        self.assertIn('defaultKeepStorage: "15GB"', default_yaml)
+        self.assertIn('defaultMaxUsedSpace: "15GB"', default_yaml)
+        self.assertIn("colima-docker-hygiene.timer", default_yaml)
+        self.assertIn("fstrim -v", default_yaml)
+
+        if os.name != "nt":
+            lines = default_yaml.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.strip() == "script: |")
+            body = []
+            for line in lines[start + 1:]:
+                if line and not line.startswith("      "):
+                    break
+                body.append(line[6:] if line.startswith("      ") else "")
+            provision_script = "\n".join(body) + "\n"
+            syntax = subprocess.run(["sh", "-n"], input=provision_script, text=True, capture_output=True)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            marker = "cat <<'EOF' > /usr/local/sbin/colima-docker-hygiene\n"
+            self.assertIn(marker, provision_script)
+            hygiene_script = provision_script.split(marker, 1)[1].split("\nEOF\n", 1)[0] + "\n"
+            hygiene_syntax = subprocess.run(["sh", "-n"], input=hygiene_script, text=True, capture_output=True)
+            self.assertEqual(hygiene_syntax.returncode, 0, hygiene_syntax.stderr)
+
+        for agent_file in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
+            self.assertIn("colima delete <profile> --data --force", (self.home / agent_file).read_text())
+
+        self.chezmoi("verify", "--exclude", "scripts")
+
 
 if __name__ == "__main__":
     unittest.main()
