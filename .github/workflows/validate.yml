@@ -12,8 +12,8 @@ jobs:
   profiles:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Install chezmoi
@@ -41,8 +41,8 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Check the move helper
@@ -70,8 +70,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: actions/checkout@v7
+      - name: Use the Windows profile's mise data directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"MISE_DATA_DIR=$env:LOCALAPPDATA\mise" >> $env:GITHUB_ENV'
+      - uses: jdx/mise-action@v5
         with:
           version: 2026.10.11
           install: false
@@ -83,7 +87,7 @@ jobs:
             "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/chezmoi_${CHEZMOI_VERSION}_${{ matrix.asset }}" \
             --output "$archive"
           case "$archive" in
-            *.zip) unzip -q "$archive" -d "$RUNNER_TEMP/chezmoi" ;;
+            *.zip) python -m zipfile -e "$archive" "$RUNNER_TEMP/chezmoi" ;;
             *) tar -xzf "$archive" -C "$RUNNER_TEMP/chezmoi" chezmoi ;;
           esac
           echo "$RUNNER_TEMP/chezmoi" >> "$GITHUB_PATH"
