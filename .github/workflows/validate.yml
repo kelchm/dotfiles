@@ -128,6 +128,7 @@ jobs:
           "$(mise which gh)" extension list | grep -q github/gh-stack
           if [ "$(uname -s)" = "Darwin" ]; then
             test -x "$HOME/.local/bin/hidden-display"
+            test -f "$HOME/.colima/_templates/default.yaml"
             test -x "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             test "$(zsh -c 'command -v cargo')" = "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             if "$HOME/.local/bin/hidden-display" status; then
