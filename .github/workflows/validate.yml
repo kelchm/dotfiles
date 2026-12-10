@@ -71,6 +71,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: Use the Windows profile's mise data directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"MISE_DATA_DIR=$env:LOCALAPPDATA\mise" >> $env:GITHUB_ENV'
       - uses: jdx/mise-action@v5
         with:
           version: 2026.10.11
@@ -83,7 +87,7 @@ jobs:
             "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/chezmoi_${CHEZMOI_VERSION}_${{ matrix.asset }}" \
             --output "$archive"
           case "$archive" in
-            *.zip) unzip -q "$archive" -d "$RUNNER_TEMP/chezmoi" ;;
+            *.zip) python -m zipfile -e "$archive" "$RUNNER_TEMP/chezmoi" ;;
             *) tar -xzf "$archive" -C "$RUNNER_TEMP/chezmoi" chezmoi ;;
           esac
           echo "$RUNNER_TEMP/chezmoi" >> "$GITHUB_PATH"
