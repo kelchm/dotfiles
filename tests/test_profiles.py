@@ -1237,8 +1237,14 @@ signingMethod = "none"
                 if line and not line.startswith("      "):
                     break
                 body.append(line[6:] if line.startswith("      ") else "")
-            syntax = subprocess.run(["sh", "-n"], input="\n".join(body) + "\n", text=True, capture_output=True)
+            provision_script = "\n".join(body) + "\n"
+            syntax = subprocess.run(["sh", "-n"], input=provision_script, text=True, capture_output=True)
             self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            marker = "cat <<'EOF' > /usr/local/sbin/colima-docker-hygiene\n"
+            self.assertIn(marker, provision_script)
+            hygiene_script = provision_script.split(marker, 1)[1].split("\nEOF\n", 1)[0] + "\n"
+            hygiene_syntax = subprocess.run(["sh", "-n"], input=hygiene_script, text=True, capture_output=True)
+            self.assertEqual(hygiene_syntax.returncode, 0, hygiene_syntax.stderr)
 
         for agent_file in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
             self.assertIn("colima delete <profile> --data --force", (self.home / agent_file).read_text())
