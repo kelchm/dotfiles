@@ -40,7 +40,7 @@ mise x aqua:Byron/dua-cli@3.0.3 -- dua aggregate -x --deduplicate-apfs-clones ~/
 
 - Within one run, each clone family is charged to a single path, and the total is their real combined footprint. A large drop compared with `du` means the lead is mostly clones.
 - It does not let you choose which path a clone family is charged to. A small result for one directory does not prove that deleting it frees that amount.
-- A clone that has since been modified counts in full again, so partially shared files are still overstated.
+- It only collapses *unmodified* full-file clones. CoW-modified clones (for example, cloned audio files whose tags were edited in place by `beets`) count in full again even when >99% of physical extents remain shared—in practice, `dua --deduplicate-apfs-clones` reported 602 GiB across two trees whose actual mapped physical data was 330.8 GiB.
 
 ## 4. Estimate a specific deletion
 
@@ -56,17 +56,18 @@ Summed private sizes are a defensible lower bound **only** for verified unshared
 
 - **Hard links:** a link outside the deletion set keeps the file's data alive even when its private size is nonzero, and multiple links to the same inode inside the deletion set must be counted once; check link counts and inodes (`stat -f '%l %i %N'`) when hard links are possible.
 - **Compressed files (`UF_COMPRESSED` / `decmpfs`):** APFS stores compressed data outside the data fork and reports private size `0`, so tools like `gdu --exclusive-size` fall back to reporting the file's full allocated size. That can overcount compressed files that are cloned or retained by a snapshot. The same fallback occurs when private size cannot be read.
+- **Local snapshots:** `ATTR_CMNEXT_PRIVATESIZE` returns `0` for every file pinned by a local APFS Time Machine snapshot, so private-size queries cannot measure clone sharing whenever local snapshots exist.
 - **Internal clones:** if the deletion set holds every clone of a file (with no clone or snapshot outside it), summing private sizes undercounts those bytes because none of the clones is private on its own.
 
-Report those gaps (compressed files, external hard links, unreadable entries, or unverified clone groups) as uncertain rather than presenting a raw total as a guaranteed minimum. Keep advanced extent mapping optional and use it only when a high-stakes decision requires tighter bounds.
+Report those gaps (compressed files, external hard links, local snapshots, unreadable entries, or unverified clone groups) as uncertain rather than presenting a raw total as a guaranteed minimum. Keep extent mapping optional and use it only when a high-stakes decision requires verifying actual physical sharing between APFS trees (especially with local snapshots present): issue read-only `F_LOG2PHYS_EXT` (`fcntl` 65, using macOS `#pragma pack(4)` `struct log2phys`) to map physical `(l2p_devoffset, l2p_devoffset + l2p_contigbytes)` ranges and union the intervals.
 
 For reproducible data such as caches and build output, the observed container free-space change after deletion is the most reliable measurement. For data that cannot be recreated, the decision is whether to keep it, and a byte estimate rarely changes that.
 
 ## Common large owners
 
-- **VMs and containers:** Docker Desktop, Colima, OrbStack, UTM and Parallels keep large disk images. Match each image to a registered machine (`colima list`, `docker context ls`), follow the scoped Docker cleanup, guest trim, and VM power-state rules in [Common causes](common-causes.md#vms-and-containers), and remeasure both host disk image allocation (`du -k <image>` or `ls -ls <image>`) and container free space.
+- **VMs and containers:** Docker Desktop, Colima, OrbStack, UTM and Parallels keep large disk images. Match each image to a registered machine (`colima list`, `docker context ls`), check `~/.colima/_lima/_disks` for orphaned Colima datadisks (left behind whenever `colima delete <profile>` runs without `--data`), follow the scoped Docker cleanup, guest trim, and VM power-state rules in [Common causes](common-causes.md#vms-and-containers), and remeasure both host disk image allocation (`du -k <image>` or `ls -ls <image>`) and container free space.
 - **Package and toolchain caches:** Homebrew, mise, mbx, pnpm, npm, Cargo, Go, Xcode `DerivedData` and simulators. Use the owner's preview (such as `brew cleanup --dry-run`), and vet `mise` candidates before uninstalling exact versions (see [Common causes](common-causes.md#package-and-toolchain-caches)). For pnpm, `pnpm store path` (or a project's `node_modules/.modules.yaml`) locates the store.
-- **Build output:** `target/`, `node_modules/`, `.build/`, `dist/`. Confirm with `git -C "$toplevel" check-ignore -q "$rel"` and `git ls-files` on the exact path from the repo toplevel. Use scoped commands such as `cargo clean --target-dir <dir>`. Check `lsof -nP +D <dir>` on small trees.
+- **Build output:** `target/`, `node_modules/`, `.build/`, `dist/`. Resolve the *innermost* repo and candidate-relative path (`toplevel=$(git -C "$dir" rev-parse --show-toplevel); rel=$(git -C "$dir" rev-parse --show-prefix); rel=${rel%/}`)—not an outer workspace repo, which can falsely report nested paths as ignored—then confirm `$rel` is non-empty with `git -C "$toplevel" check-ignore -q "$rel"` and `git -C "$toplevel" ls-files -- "$rel"`. Use scoped commands such as `cargo clean --target-dir <dir>`. Check `lsof -nP +D <dir>` on small trees.
 
 ## Snapshots, backups, and prevention
 
@@ -91,7 +92,14 @@ sudo diskutil apfs deleteSnapshot <diskNsN> -uuid <uuid> -wait
 
 - **Shared snapshot blocks:** multiple snapshots can reference the same deleted blocks, so removing one snapshot may free little until every snapshot pinning those blocks is gone.
 - **Thinning by amount:** `tmutil thinlocalsnapshots / <bytes> <urgency 1-4>` works without `sudo`, but stops once macOS considers the requested amount reclaimed—so it can meet a target while leaving the largest retaining snapshot in place.
-- **Exclusions vs. quotas:** `tmutil isexcluded <path>` checks backup exclusion. A path-level exclusion (`tmutil addexclusion <path>` sticky, or `-p <path>` fixed-path; `-p` and `-v` require root and Full Disk Access) omits the path from future Time Machine backups, **not** from local APFS snapshots on that volume—deleted blocks under an excluded path can still stay pinned in local snapshots. A volume-wide exclusion (`tmutil addexclusion -v <volume>`) excludes an entire separate volume from Time Machine and avoids Time Machine local snapshots on it, preventing snapshot-pinned bloat; however, APFS volumes in one container still share pool capacity unless bounded with a hard volume quota (`diskutil apfs addVolume ... -quota <size>`). See [Prevention and caps](common-causes.md#prevention-and-caps) for verification steps.
+- **Diagnosing backup churn:** when backups are slow or local snapshots grow rapidly, inspect `backupd` logs to see the exact `Current:` file being copied (invoke `/usr/bin/log` explicitly because `log` is a zsh builtin):
+
+  ```sh
+  /usr/bin/log show --info --style compact --predicate 'subsystem == "com.apple.TimeMachine" && process == "backupd"' --last 2h
+  ```
+
+  Flag continuously written multi-GB SQLite databases (such as app or agent state DBs) included in Time Machine: local APFS snapshots pin the churned blocks on `Data`, and backup runs can re-copy the entire file to the backup destination (especially costly on hourly schedules over SMB; check the configured destination and schedule before attributing network traffic).
+- **Exclusions vs. quotas:** `tmutil isexcluded <path>` checks backup exclusion. A path-level exclusion (`tmutil addexclusion <path>` sticky, or `-p <path>` fixed-path; `-p` and `-v` require root and Full Disk Access) omits the path from future Time Machine backups, **not** from local APFS snapshots on that volume—deleted blocks under an excluded path can still stay pinned in local snapshots. A volume-wide exclusion (`tmutil addexclusion -v <volume>`) excludes an entire separate volume from Time Machine and avoids Time Machine local snapshots on it, preventing snapshot-pinned bloat; however, APFS volumes in one container still share pool capacity unless bounded with a hard volume quota (`diskutil apfs addVolume ... -quota <size>`). Do not place a hard APFS volume quota beneath live ext4 VM disk images (hitting host `ENOSPC` mid-write risks guest ext4 corruption); instead, set a `docker.builder.gc` cap plus a `provision:` prune/`fstrim` timer in existing profiles (`~/.colima/<profile>/colima.yaml` or `colima start <profile> --edit`, restarted to apply) and in `~/.colima/_templates/default.yaml` for new profiles, and pass `--data` to `colima delete <profile>`. See [Prevention and caps](common-causes.md#prevention-and-caps) for verification steps.
 
 ## After cleanup
 
