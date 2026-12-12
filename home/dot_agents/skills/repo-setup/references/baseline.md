@@ -26,23 +26,32 @@ Verify current state (preserving auth/network errors; HTTP 404 on `automated-sec
 ```bash
 (
   set -e
+  err=$(mktemp)
+  trap 'rm -f "$err"' EXIT
   GH_PAGER=cat gh api "repos/${OWNER_REPO}" \
     --jq '{private, default_branch, admin: .permissions.admin, security_and_analysis}'
   for endpoint in automated-security-fixes vulnerability-alerts; do
-    if out=$(GH_PAGER=cat gh api -i "repos/${OWNER_REPO}/${endpoint}" 2>&1); then
+    if out=$(GH_PAGER=cat gh api -i "repos/${OWNER_REPO}/${endpoint}" 2>"$err"); then
       echo "--- ${endpoint} ---"
       printf '%s\n' "$out" | awk 'NR==1 || body {print} /^\r?$/ {body=1}'
     elif printf '%s\n' "$out" | head -n 1 | grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)'; then
       echo "${endpoint}: HTTP 404 (disabled, or token lacks admin read access)"
     else
-      printf '%s\n' "$out" >&2
+      cat "$err" >&2
+      if [ -n "$out" ]; then printf '%s\n' "$out" >&2; fi
       exit 1
     fi
   done
 )
 ```
 
-## Renovate ecosystem snippets
+## Renovate validation and ecosystem snippets
+
+Validate from the repo root with no file argument (passing a path validates it as global config unless `--no-global` is set):
+
+```bash
+npx --yes --package renovate renovate-config-validator --strict
+```
 
 Pick only the `packageRules` entries that match the repository:
 
