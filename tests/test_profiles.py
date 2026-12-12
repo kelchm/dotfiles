@@ -201,7 +201,10 @@ extra_bins = ["opencode2"]
     def test_tools_re_opt_in_and_opt_out_preserve_local_state(self):
         self.configure(modules={"tools-re": True})
         mise = self.seed(".config/mise/config.toml", '[tools]\nnode = "24.22.1"\nruby = "3.4"\n')
-        local = self.seed(".codex/config.toml", '[mcp_servers.local]\ncommand = "local-server"\n')
+        local = self.seed(
+            ".codex/config.toml",
+            'model_context_window = 872000\n[mcp_servers.local]\ncommand = "local-server"\n',
+        )
         original = local.read_bytes()
         self.apply()
         config = tomllib.loads(mise.read_text())
@@ -1197,6 +1200,43 @@ signingMethod = "none"
                 self.configure(profile)
                 managed = self.chezmoi("managed").stdout.splitlines()
                 self.assertIn(".claude/settings.json", managed)
+
+    def test_codex_config_creates_private_file(self):
+        self.configure("standalone")
+        config = self.home / ".codex/config.toml"
+        self.apply()
+        self.assertEqual(config.read_bytes(), b"model_context_window = 872000\n")
+        if os.name != "nt":
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+
+    def test_codex_config_merges_only_context_window(self):
+        self.configure()
+        local = (
+            '# Keep local formatting\nmodel = "gpt-6.3-astra"\n\n'
+            '[mcp_servers.local]\ncommand = "local-server"\n'
+        )
+        config = self.seed(".codex/config.toml", local)
+        self.chezmoi("apply", str(config))
+        self.assertEqual(config.read_text(), "model_context_window = 872000\n" + local)
+        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
+
+        local = 'model_auto_compact_token_limit = 200000\n' + local
+        for value in ('272000', '872000.0', '"872000"'):
+            with self.subTest(value=value):
+                self.seed(".codex/config.toml", f"model_context_window = {value}\n" + local)
+                self.chezmoi("apply", str(config))
+                merged = tomllib.loads(config.read_text())
+                window = merged.pop("model_context_window")
+                self.assertIs(type(window), int)
+                self.assertEqual(window, 872000)
+                self.assertEqual(merged, tomllib.loads(local))
+                self.chezmoi("verify", str(config))
+
+    def test_codex_config_respects_agents_module(self):
+        self.configure(modules={"agents": False})
+        config = self.seed(".codex/config.toml", "model_context_window = 272000\n")
+        self.apply()
+        self.assertEqual(config.read_text(), "model_context_window = 272000\n")
 
 
 if __name__ == "__main__":

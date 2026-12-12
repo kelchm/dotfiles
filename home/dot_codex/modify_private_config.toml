@@ -1,0 +1,14 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- $original := .chezmoi.stdin -}}
+{{- $config := fromToml $original -}}
+{{- $window := int64 872000 -}}
+{{- $current := get $config "model_context_window" -}}
+{{- if not (hasKey $config "model_context_window") -}}
+  {{- /* Prepend the root key before any TOML tables and keep the original formatting. */ -}}
+  {{- printf "model_context_window = %d\n%s" $window $original -}}
+{{- else if and (kindIs "int64" $current) (eq $current $window) -}}
+  {{- $original -}}
+{{- else -}}
+  {{- $_ := set $config "model_context_window" $window -}}
+  {{- toToml $config -}}
+{{- end -}}
