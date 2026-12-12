@@ -4,7 +4,7 @@ Score notes, 2026-12-12. Subscription headroom changes with use and resets.
   Keep personal usage snapshots out of the shared instructions.
 
 Artificial Analysis Coding Agent Index v2.1 (CAI), native harnesses: https://artificialanalysis.ai/agents/coding-agents
-  Astra high 53.58, xhigh 53.62. Fable high 58.24, xhigh 58.47.
+  The default of high reflects similar CAI results at high and xhigh for Astra (53.58 and 53.62) and Fable (58.24 and 58.47).
   OpenCode Go GLM-5.3 offers low, high and max in https://models.dev/api.json (opencode-go, glm-5.3).
 
 Intelligence reflects the owner's judgment, anchored primarily to AA Intelligence Index v5. CAI helps identify task-specific strengths.
@@ -27,17 +27,17 @@ The user's assessment as of 2026-12-12. Higher scores are better on a 0–10 sca
 | provider      | model                 | intelligence | taste | rapport | notes |
 |---------------|-----------------------|--------------|-------|---------|-------|
 | `pi`          | `spark/GLM-5.3-Flash` | 4            | 4     | 5       | Runs locally on the home-lab Sparks so nothing it reads leaves the network; unlimited and won't refuse security/RE work. Use this explicit model ID rather than `pi`'s `default` alias. Slow on large tasks. |
-| `codex`       | `gpt-6.2-sol`         | 8            | 5     | 4       | Good for focused diff reviews and routine headless work. Can be rigid in chat and leave code rough around the edges. |
+| `codex`       | `gpt-6.2-sol`         | 8            | 5     | 4       | Good for mechanical edits and quick sanity checks on focused diffs. Can be rigid in chat and leave code rough around the edges. |
 | `codex`       | `gpt-6.3-astra`       | 10           | 9     | 10      | Provisional top pick. Excellent UI/UX and at least as enjoyable to work with as Neon. Can repeat a visual style across alternatives. Trails Neon and Opus on repo Q&A. |
-| `opencode`    | `opencode-go/glm-5.3` | 5            | 5     | 6       | Hosted full GLM; trails frontier on general coding and runs slow, but punches well above its tier on security, auditing, RE, and repo Q&A without cloud-filter refusals. OpenCode Go has weekly caps. Use `high` for demanding work. It has no `xhigh` setting. |
+| `opencode`    | `opencode-go/glm-5.3` | 5            | 5     | 6       | Hosted full GLM; trails frontier on general coding and runs slow, but punches well above its tier on security, auditing, RE, and repo Q&A without cloud-filter refusals. OpenCode Go has weekly caps. Available efforts are `low`, `high`, and `max`. |
 | `antigravity` | `gemini-4-neon`       | 9            | 8     | 10      | Especially easy to steer when talking through tradeoffs. Strong at natural copy and answering questions across a repo. Weaker than Claude on 3D and vision. |
 | `cursor`      | `grok-4.6`            | 5            | 6     | 6       | Grok Build in T3. Check the active provider ID and native X search availability for X research. Blunt, plain-English reviewer with occasional jargon quirks. |
 | `claudeAgent` | `claude-opus-5-5`     | 9            | 8     | 8       | Thorough on migrations, repros, and audits. Typically uses less of the Claude allowance than Fable. Can over-check details or spin on minor feedback. Can silently downgrade cyber/RE turns to Opus 4.8. |
 | `claudeAgent` | `claude-fable-5-2`    | 10           | 9     | 7       | Strong at challenging a premise, exploring distinct design directions, and carrying an open-ended brief independently. Looser on small details and test harnesses than Opus. Can silently downgrade/block cyber turns. |
 
-- Default to `gpt-6.3-astra` for interactive work, UI/UX, and difficult engineering. Use Sol for routine headless work and quick sanity checks.
-- Let task-specific strengths override the scores. Prefer Neon for repo-wide questions and independent review of Codex work, Opus for exhaustive audits, repros, and large migrations, and Fable for a fresh design direction, a judgment call without a clear test, or a thread stuck on nitpicks.
-- Anything user-facing, including UI, API design, and copy, needs taste of at least 7. Weigh rapport in interactive threads. For work that ships, prioritize intelligence, then taste.
-- When several models fit, weigh remaining subscription allowance and time to reset. Account for both shared and model-specific limits. If Codex is running low, Neon can take a repo review. Switching from Astra to Sol may still draw on the same limit. Follow the task defaults when usage is unknown. Consider API prices only for metered work.
+- Default to `gpt-6.3-astra` for interactive work, UI/UX, and difficult engineering. Consider Sol for routine headless work. Keep consequential reviews cross-vendor.
+- Let task-specific strengths override the scores. Prefer Neon for repo-wide questions and independent review of Codex work, Opus for detail-heavy implementation with clear tests, audits, repros, and large migrations, and Fable for a fresh design direction, a judgment call without a clear test, or a thread stuck on nitpicks.
+- Anything user-facing, including UI, API design, and copy, needs taste of at least 7. Weigh rapport in interactive threads. For work that ships, break close calls on intelligence first, then taste.
+- Use known subscription limits and time to reset to choose among suitable models. If a shared allowance runs low, move work to another plan or local Flash. If only one model hits its cap, another on the same plan may still fit. Use the task defaults for the remaining options. Leave unknown limits out of the decision. Consider API prices only for metered work.
 - Keep fast mode off unless latency matters or the user asks. Use `high` for most work and `xhigh` when complexity or verification warrants it. Lower effort is fine for simple, bounded tasks. Use `max` or higher (including `persistent`) only on explicit request.
 - For firmware, reverse engineering, binary patching, or security execution, default to `opencode-go/glm-5.3` (or `pi` `spark/GLM-5.3-Flash` when data must stay local or runs are unbounded, and `gemini-4-neon` for bounded work, noting heavy cyber is unverified). OpenAI Codex trips hard mid-run `cyberPolicy` blocks on disassembly/RE and security-flavored phrasing, and Anthropic can silently downgrade cyber turns to Opus 4.8 or hard-block live firmware/security sessions.
