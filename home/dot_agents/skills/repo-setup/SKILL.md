@@ -19,6 +19,7 @@ GitHub leaves most of these off on new repositories. Set them when creating or p
 - **Dependabot vulnerability alerts:** enable on every active owned repo, public or private.
 - **Secret scanning and push protection:** enable on public repos.
 - **Dependabot automated security updates:** enable *only* when Dependabot manages the repo's PRs. Leave off on Renovate-managed repos so the two bots don't open competing PRs.
+- **Default branch ruleset (public-facing repos others may consume):** prefer a Repository Ruleset targeting `~DEFAULT_BRANCH` that blocks deletion and force pushes, requires PRs with `0` approving reviews (so solo merges don't deadlock), and requires only stable PR CI checks (never scheduled `audit.yml` runs). Leave Repository Admin bypass off if you want it to catch accidental direct pushes from agents using your token.
 
 ## One update bot per ecosystem
 
@@ -52,7 +53,7 @@ A light starting point is `config:recommended`, `helpers:pinGitHubActionDigests`
 
 For repos with real package or runtime dependencies, run advisory checks on a schedule (for example, daily, staggered off `:00`), on `push` to the default branch scoped to manifest/lockfile/workflow paths, and on `workflow_dispatch`. Keep advisories off `pull_request` so a new upstream CVE alerts on the default branch without blocking unrelated PRs.
 
-- **Default checkers:** `cargo deny check advisories` (Rust), `govulncheck` (Go), `npm`/`pnpm`/`bun audit` (JS/TS), `uv audit --frozen` or `pip-audit` (Python), and `dotnet list package --vulnerable --include-transitive` (.NET).
+- **Default checkers:** `cargo deny check advisories` (Rust), `govulncheck` (Go), `npm`/`pnpm`/`bun audit` (JS/TS), `uv audit --locked` or `pip-audit` (Python), and `dotnet list package --vulnerable --include-transitive` (.NET).
 - Keep workflow hygiene tight: top-level `permissions: { contents: read }`, `persist-credentials: false`, explicit `timeout-minutes`, and commit-SHA-pinned Actions.
 - After merging a new audit workflow, confirm the `push` run passes and verify after the first scheduled window that the cron trigger actually fired (GitHub Actions can skip the first cycle).
 - **`.NET` / NuGet:** restore with `-p:NuGetAuditMode=all` and check the JSON report to verify `nuget.org` was actually queried with no `problems`; a broken feed or local-only source otherwise yields a false green run.
