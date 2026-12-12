@@ -1,0 +1,32 @@
+{{- if and .bootstrap .modules.tools (eq .chezmoi.os "darwin") -}}
+#!/bin/bash
+set -euo pipefail
+
+# dest: {{ .chezmoi.destDir }}/.local/bin/tm-exclusions
+# manifest: {{ include "dot_config/timemachine/exclusions.toml" | sha256sum }}
+# cli: {{ include "dot_local/bin/executable_tm-exclusions" | sha256sum }}
+
+dest_dir='{{ replace "'" "'\\''" .chezmoi.destDir }}'
+cli="$dest_dir/.local/bin/tm-exclusions"
+
+# Avoid touching live Time Machine state when applying to an alternate destination.
+dest_real="$dest_dir"
+home_real="${HOME:-}"
+[ -d "$dest_dir" ] && dest_real="$(cd "$dest_dir" && pwd -P)"
+[ -n "$home_real" ] && [ -d "$home_real" ] && home_real="$(cd "$home_real" && pwd -P)"
+if [ -n "$home_real" ] && [ "$dest_real" != "$home_real" ]; then
+  echo "tm-exclusions: skipping Time Machine reconciliation for alternate destination $dest_dir (HOME=$HOME)." >&2
+  exit 0
+fi
+
+export PATH="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims:$dest_dir/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+if [ ! -x "$cli" ]; then
+  echo "warning: tm-exclusions CLI not found at $cli" >&2
+  exit 0
+fi
+
+# Non-interactive reconciliation: applies missing sticky exclusions and prints
+# any missing sudo tmutil commands without prompting or failing `chezmoi apply`.
+"$cli" apply || true
+{{- end }}

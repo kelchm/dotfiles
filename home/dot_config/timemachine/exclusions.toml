@@ -1,0 +1,177 @@
+# Declarative macOS Time Machine exclusions (~/.config/timemachine/exclusions.toml).
+# Managed by chezmoi and reconciled/audited by `~/.local/bin/tm-exclusions`.
+#
+# Categories: [caches], [agents], [live_databases], and per-host [hosts.<lowercase-LocalHostName>].
+# Modes within a category:
+#   sticky  - unprivileged xattr (`tmutil addexclusion <path>`)
+#   fixed   - root + Full Disk Access fixed-path rule (`sudo tmutil addexclusion -p <path>`)
+#   volumes - root + Full Disk Access volume rule (`sudo tmutil addexclusion -v <path>`)
+#
+# Note: `~/.t3/userdata/` itself stays included so settings, secrets, attachments,
+# and providers remain backed up; `~/Backups/sqlite-daily/` also stays included.
+
+# ---------------------------------------------------------------------------
+# Reproducible package, build, and application caches
+# ---------------------------------------------------------------------------
+
+[[caches.sticky]]
+path = "~/.cache"
+reason = "XDG cache directory (macOS only auto-excludes ~/Library/Caches)"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/Library/pnpm"
+reason = "Global pnpm content store and dir-clone-cache (hundreds of thousands of files)"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.cargo"
+reason = "Cargo registry/git caches and reproducible toolchain binaries"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.rustup"
+reason = "Rustup toolchains and downloaded component archives"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.npm"
+reason = "npm download cache"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.bun"
+reason = "Bun install cache and runtime artifacts"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/Library/Developer/Xcode/DerivedData"
+reason = "Xcode incremental build intermediates and index data"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/Library/Developer/CoreSimulator"
+reason = "iOS/watchOS simulator device images and runtime state"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.fixed]]
+path = "/Library/Application Support/Logi/LogiOptionsPlus/depots"
+reason = "Logi Options+ updater repeatedly re-extracts ~1 GB depot payloads"
+backup = "reproducible"
+added = "2026-12-13"
+notes = "Fixed-path rule required because Logi Options+ replaces the depot directory under /Library."
+
+# ---------------------------------------------------------------------------
+# Ephemeral agent worktrees, caches, logs, and browser artifacts
+# ---------------------------------------------------------------------------
+
+[[agents.sticky]]
+path = "~/.t3/worktrees"
+reason = "Ephemeral Git worktrees managed by T3 Code"
+backup = "git remote"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/.t3/caches"
+reason = "T3 Code internal caches"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/.t3/scratch"
+reason = "Temporary agent scratch files"
+backup = "ephemeral"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/.t3/userdata/logs"
+reason = "High-churn T3 Code runtime logs"
+backup = "ephemeral"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/.t3/userdata/browser-artifacts"
+reason = "Recorded browser screenshots, traces, and temporary capture artifacts"
+backup = "ephemeral"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/Library/Application Support/t3code-v2/Cache"
+reason = "Electron Chromium HTTP cache for T3 Code"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/Library/Application Support/t3code-v2/Code Cache"
+reason = "Electron V8/WebAssembly compiled code cache for T3 Code"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[agents.sticky]]
+path = "~/Library/Application Support/Codex/artifact-sessions/runtime-generations"
+reason = "Ephemeral Codex runtime node_modules generations"
+backup = "reproducible"
+added = "2026-12-13"
+
+# ---------------------------------------------------------------------------
+# Live monolithic SQLite databases (fixed-path + -wal/-shm)
+# ---------------------------------------------------------------------------
+
+[[live_databases.fixed]]
+path = "~/.t3/userdata/statev2.sqlite"
+wal = true
+reason = "Live multi-GB T3 Code SQLite DB allocates full new sparsebundle blocks every hourly backup"
+backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
+added = "2026-12-13"
+notes = "Fixed-path (-p) required so exclusions survive WAL/SHM recreation and VACUUM."
+
+[[live_databases.fixed]]
+path = "~/.t3/userdata/state.sqlite"
+wal = true
+reason = "Legacy 4.4 GB T3 Code v1 SQLite database superseded by statev2.sqlite"
+backup = "frozen legacy DB retained in prior Time Machine snapshots"
+added = "2026-12-13"
+
+[[live_databases.fixed]]
+path = "~/.codex/thread_history_1.sqlite"
+wal = true
+reason = "Live multi-GB Codex history SQLite DB causes hourly full-file sparsebundle copies"
+backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
+added = "2026-12-13"
+
+[[live_databases.fixed]]
+path = "~/.local/share/opencode/opencode.db"
+wal = true
+reason = "Live OpenCode SQLite DB updated continuously across sessions"
+backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
+added = "2026-12-13"
+
+# ---------------------------------------------------------------------------
+# Host-specific exclusions
+# ---------------------------------------------------------------------------
+
+[[hosts.hyperion.volumes]]
+path = "/Volumes/RustBuildCache"
+reason = "Dedicated APFS build-cache volume for mbx (isolated from Data snapshots)"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[hosts.hyperion.fixed]]
+path = "/private/var/lib/linux-builder/nixos.qcow2"
+reason = "Mutable Nix Darwin linux-builder VM disk image (~27 GB)"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[hosts.hyperion.fixed]]
+path = "~/.lmstudio/models"
+reason = "Large local LLM model weights managed by LM Studio"
+backup = "reproducible"
+added = "2026-12-13"

@@ -132,13 +132,18 @@ jobs:
           "$(mise which gh)" extension list | grep -q github/gh-stack
           if [ "$(uname -s)" = "Darwin" ]; then
             test -x "$HOME/.local/bin/hidden-display"
+            test -x "$HOME/.local/bin/backup-sqlite-dbs.sh"
+            test -x "$HOME/.local/bin/tm-exclusions"
+            test -f "$HOME/.config/timemachine/exclusions.toml"
+            test -f "$HOME/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist"
+            plutil -lint "$HOME/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist"
             test -x "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             test "$(zsh -c 'command -v cargo')" = "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             if "$HOME/.local/bin/hidden-display" status; then
               echo "expected hidden-display status to fail before ensure" >&2
               exit 1
             fi
-            python3 -m unittest -v tests.test_hidden_display
+            python3 -m unittest -v tests.test_hidden_display tests.test_macos_backups
           else
             test -f "$LOCALAPPDATA/mise/command-wrappers/bin/cargo.exe" || test -f "$LOCALAPPDATA/mise/command-wrappers/bin/cargo.cmd"
           fi

@@ -7,7 +7,7 @@ A profile supplies module defaults on initialization. Every resulting switch is 
 | `desktop` | Personal Hyprland input/appearance overrides (Omarchy only) | Off | Off |
 | `git` | Personal Git include, its include block, and a bounded 1Password block in SSH config (the `git` module owns both) | On | On |
 | `agents` | Shared instructions/skills, the OpenCode Go provider invariant, and Claude and Codex settings | On | On |
-| `tools` | mise harnesses, gh, uv, `mbx` Cargo wrapper (except Intel macOS), updater environment, harness update task; on macOS, `hidden-display` helper | On | On |
+| `tools` | mise harnesses, gh, uv, `mbx` Cargo wrapper (except Intel macOS), updater environment, harness update task; on macOS, `hidden-display`, daily SQLite backup LaunchAgent, and Time Machine exclusions | On | On |
 | `runtimes` | Global Node LTS, Python 3.12, Python environment and Rust version-file settings | On | Off |
 | `tools-re` | REA CLI, Ghidra on macOS, and local skill when `agents` is enabled | Off | Off |
 | `shell` | Bash/Zsh/Fish/PowerShell startup files and shared shell environment | On | Off |
@@ -62,6 +62,8 @@ Changing `profile` alone does not reset persisted module choices. To adopt a new
 6. Install `github/gh-stack` if missing (`tools`), pinned to v0.2.0.
 7. Build and install `~/.local/bin/hidden-display` from `~/.local/share/hidden-display/hidden-display.m` (`tools`; macOS only, requires Xcode Command Line Tools).
 8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking read-only check for APFS mount/quota, Time Machine exclusion, and snapshots.
+9. Load or reload the daily SQLite backup LaunchAgent `io.kelch.sqlite-daily-backup` via `launchctl bootout`/`bootstrap` (`tools`; macOS only; skips non-blockingly when `gui/<uid>` is inactive).
+10. Reconcile declarative macOS Time Machine exclusions from `~/.config/timemachine/exclusions.toml` via `tm-exclusions apply` (applies unprivileged sticky exclusions and prints missing `sudo tmutil` commands non-blockingly; `tools`; macOS only).
 
 Set `bootstrap = false` to apply only configuration. `chezmoi apply --exclude scripts` also skips scripts for one invocation. Bootstrap scripts use `run_onchange_`; they run when their rendered contents change, rather than on every apply.
 
@@ -113,9 +115,9 @@ Earlier versions documented global REA registration. On a machine that used it, 
 
 The REA version belongs in `dotfiles.pins.rea` in `.chezmoidata.toml`; `harness:update` leaves it pinned. Ghidra follows Homebrew's formula. REA 6.8.0 accepts only Ghidra 12.1.x, while Homebrew supplies 12.2. Direct Ghidra analysis remains available; the local skill uses that route when REA rejects the installed version. A newer REA release can be tested and pinned when published. See the [released provider requirements](https://github.com/morluto/rea/blob/rea-agents-6.8.0/docs/installation.md#ghidra).
 
-## Extra tools (`mbx` and `hidden-display`)
+## Extra tools (`mbx`, `hidden-display`, and macOS backups)
 
-The `tools` module also deploys two helpers alongside the core harnesses:
+The `tools` module also deploys helpers alongside the core harnesses:
 
 - **Mr. Boxington (`~/.config/mise/conf.d/mbx.toml`):** deployed on Apple Silicon macOS, Linux, and Windows (skipped on Intel macOS, where `mr-boxington` has no release binary). Pins `mr-boxington` in `.chezmoidata.toml`, uses `mbx`'s native per-OS cache directory (`~/Library/Caches/mbx`, `~/.cache/mbx`, `%LOCALAPPDATA%\mbx`) by default, and adds a `[wrappers.cargo]` command wrapper (`MBX_CARGO_SHIM_MODE=1`) so plain `cargo` runs share cached compilations and copy-on-write outputs on APFS, Btrfs, XFS, or ReFS Dev Drive (hard links on ext4; copies on plain NTFS; managed `target` symlinks on Windows use Developer Mode). Projects that set `CARGO_TARGET_DIR`, `--target-dir`, or `build.target-dir` keep their own target directory; `build.build-dir` is also left intact (with the check lane disabled). Bypass `mbx` for one command with `MBX_DISABLE=1 cargo ...` (or `$env:MBX_DISABLE="1"; try { cargo ... } finally { Remove-Item Env:MBX_DISABLE }` in PowerShell). After enabling or updating without bootstrap, run `mise install && mise reshim`. For `rust-analyzer` background checks, run `mbx setup` interactively (choose *Create the shim without activating it* so mise's wrapper stays authoritative).
 
@@ -149,6 +151,7 @@ The `tools` module also deploys two helpers alongside the core harnesses:
   diskutil apfs listSnapshots /Volumes/BuildCache   # expect 0 Time Machine snapshots
   ```
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
+- **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`/`add`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup, auditing, and restore instructions.
 
 ## Extending the repo
 
