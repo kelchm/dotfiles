@@ -21,20 +21,25 @@ GH_PAGER=cat gh api -X PUT "repos/${OWNER_REPO}/automated-security-fixes"
 # GH_PAGER=cat gh api -X DELETE "repos/${OWNER_REPO}/automated-security-fixes"
 ```
 
-Verify current state (preserving auth/network errors; HTTP 404 on `vulnerability-alerts` means disabled only when the token has repository administration read access):
+Verify current state (preserving auth/network errors; HTTP 404 on `automated-security-fixes` or `vulnerability-alerts` means disabled only when the token has repository administration read access):
 
 ```bash
-GH_PAGER=cat gh api "repos/${OWNER_REPO}" \
-  --jq '{private, default_branch, admin: .permissions.admin, security_and_analysis}'
-GH_PAGER=cat gh api "repos/${OWNER_REPO}/automated-security-fixes"
-if out=$(GH_PAGER=cat gh api -i "repos/${OWNER_REPO}/vulnerability-alerts" 2>&1); then
-  printf '%s\n' "$out" | head -n 1
-elif printf '%s\n' "$out" | head -n 1 | grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)'; then
-  echo "vulnerability-alerts: HTTP 404 (disabled, or token lacks admin read access)"
-else
-  printf '%s\n' "$out" >&2
-  false
-fi
+(
+  set -e
+  GH_PAGER=cat gh api "repos/${OWNER_REPO}" \
+    --jq '{private, default_branch, admin: .permissions.admin, security_and_analysis}'
+  for endpoint in automated-security-fixes vulnerability-alerts; do
+    if out=$(GH_PAGER=cat gh api -i "repos/${OWNER_REPO}/${endpoint}" 2>&1); then
+      echo "--- ${endpoint} ---"
+      printf '%s\n' "$out" | awk 'NR==1 || body {print} /^\r?$/ {body=1}'
+    elif printf '%s\n' "$out" | head -n 1 | grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)'; then
+      echo "${endpoint}: HTTP 404 (disabled, or token lacks admin read access)"
+    else
+      printf '%s\n' "$out" >&2
+      exit 1
+    fi
+  done
+)
 ```
 
 ## Renovate ecosystem snippets
@@ -91,7 +96,7 @@ Top-level options for Go tidying and compiled-from-source Dockerfile tarballs:
 Restore with full audit mode and verify the JSON report queried `nuget.org` with no `problems` (in `pwsh`):
 
 ```powershell
-dotnet restore MySolution.sln -p:NuGetAuditMode=all '-warnAsError:NU1900,NU1905'
+dotnet restore MySolution.sln -p:NuGetAuditMode=all '-warnAsError:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
 if ($LASTEXITCODE -ne 0) { throw "NuGet restore failed (exit $LASTEXITCODE)." }
 
 # `dotnet list package` honors separate <auditSources> starting with .NET SDK 9.0.300.
