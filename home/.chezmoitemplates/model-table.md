@@ -2,55 +2,64 @@
 Subscription cost tiers, 2026-12-12. Keep personal fees, account details and raw usage private.
   Effective cost = monthly fee / estimated delegations per month at full use of the limiting allowance.
   Use fleet-wide changes in each subscription meter within a reset period. Count each request once.
-  Fit one quota rate per model and pool using fresh input (including cache writes) + 0.05 × cache reads
-  + 5 × output. These are assumed weights. The three token counts move too closely together to price separately.
-  Apply that rate to complete, standard-speed T3 delegations, including follow-ups. Compare models at high
-  within shared parent threads, weighting parents equally. Subtasks differ, so use broad tiers.
-  Sol tends to use fewer tokens. Opus and Neon are close. Fable's premium over Opus comes mainly from
-  its quota rate. Use Opus as the bridge to Sol for Fable's own cap and the shared Claude pool.
+  Fit one scalar quota rate per model and pool using fresh input (including cache writes) + 0.05 × cache reads
+  + 5 × output. The three token counts are too collinear to price separately; relative model order is stable
+  across 1:0.05:5, 1:0.10:8 and 1:0.025:8 weightings.
+  Apply fitted rates to complete, standard-speed T3 delegations including follow-ups, cross-checked within
+  shared parent threads (weighting parents equally). Subtasks still vary, so use broad tiers.
+  Sol, Opus and Neon buy similar weighted compute per plan dollar. Sol lands at 1× from token compactness and
+  smaller jobs vs. Opus/Neon, and ~2× cheaper per weighted token than Astra 6.3 within Codex.
+  The fitted drop from Astra 6.2 is consistent with OpenAI's announced 3× included usage (Plus/Pro/Business):
+  https://openai.com/index/introducing-gpt-6-3-astra/ (API prices are unchanged).
+  Astra 6.3's observed delegation sample is still small across few projects; recheck after a full Codex week.
+  Opus and Neon are tied within measurement noise at high.
+  Fable's premium comes from its quota rate, not token verbosity: ≈5× Sol against Claude's shared weekly pool,
+  and ≈10× against its separate weekly cap (at most half of Claude's weekly allowance):
   https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan
-  Astra 6.3 has little overlap with the others. Recheck after a full Codex week across varied projects.
-  Effort comparisons reflect the assignments each setting received. Revisit after plan or model changes.
+  Effort scaling: Sol (~1.4×) and Neon (~1.9×) hold across means, medians and matched parents.
+  Opus's unweighted mean (~1.3–1.5×) is pulled down by multi-turn high follow-ups; on medians and matched
+  parents Opus xhigh is roughly 2× or more. Astra 6.3 and Fable have too few xhigh samples to rate.
 
 Artificial Analysis Coding Agent Index v2.1 (CAI), native harnesses: https://artificialanalysis.ai/agents/coding-agents
   The default of high reflects similar CAI results at high and xhigh for Astra (53.58 and 53.62) and Fable (58.24 and 58.47).
   OpenCode Go GLM-5.3 offers low, high and max in https://models.dev/api.json (opencode-go, glm-5.3).
 
-Intelligence reflects the owner's judgment, anchored primarily to AA Intelligence Index v5. CAI helps identify task-specific strengths.
-  Astra's provisional 10 reflects its general reasoning and early use. Both peak scores below are at max. At high it scores 61 / 54.
+Intelligence reflects unsupervised problem-solving judgment, anchored to AA Intelligence Index v5, CAI, and fleet outcomes.
   Intelligence Index / CAI (rounded, best tested efforts):
-  Fable 65 / 58 and Astra 64 / 55 -> 10. Neon 62 / 59 and Opus 59 / 58 -> 9. Sol 57 / 50 -> 8.
+  Fable 65 / 58 -> 10. Astra 64 / 55 (max; 61 / 54 at high), Neon 62 / 59, and Opus 59 / 58 -> 9. Sol 57 / 50 -> 7.
   GLM 32 / 40 and Grok 4.6 (31, 67% DeepSWE) -> 5. Flash (28, 63% DeepSWE) -> 4.
+  Astra stays at 9 (reserving 10 for Fable) because early fleet runs and practitioner reports show it still needs
+  tighter guardrails than Fable on open-ended unattended work: https://every.to/vibe-check/gpt-6-3
   SWE-Atlas-QnA-AA in CAI: Neon xhigh 67.7%, Opus max 65.9%, Astra high 49.7%.
   https://artificialanalysis.ai/articles/gpt-6-3-astra-new-number-two-intelligence
 
-Taste and rapport are the owner's judgment. Astra's first impressions are provisional.
+Taste and rapport reflect owner judgment and fleet-wide T3 thread audits (Astra 6.3 remains early).
   UI comparisons against 6.2: https://openai.com/index/introducing-gpt-6-3-astra/ and https://flaviocopes.com/gpt-6-3-astra/
   Design variety: https://x.com/MiaAI_lab/status/2131536880562757736
   Working style: https://x.com/MatthewBerman/status/2131467187487752305 and https://x.com/emollick/status/2131471744556802165
 */ -}}
 ## Models
 
-The user's assessment as of 2026-12-12. Higher scores are better for intelligence, taste, and rapport (0–10). Intelligence measures how hard a problem the model can handle unsupervised. Taste covers code quality, UI/UX, API design, and copy. Rapport covers how well it reads intent, takes steering, and pushes back without lecturing.
+The user's assessment as of 2026-12-12 (0–10; higher is better for intelligence, taste, and rapport). Intelligence is how hard a problem a model handles unsupervised; taste covers code quality, UI/UX, API design, and copy; rapport covers reading intent, taking steering, and pushing back without lecturing.
 
-For subscriptions, effective cost is the monthly fee divided by the number of delegations the plan can cover per month at `high`. Tiers are approximate. Lower is better, with Sol at 1×. A dash means unknown. Use API prices only for metered work.
+Subscription cost is approximate effective cost per delegation at `high` (monthly fee ÷ monthly plan capacity), relative to Sol (1×). Lower is better; `—` is unknown. Use API prices only for metered work.
 
 | provider      | model                 | cost (high) | intelligence | taste | rapport | notes |
 |---------------|-----------------------|-------------|--------------|-------|---------|-------|
-| `pi`          | `spark/GLM-5.3-Flash` | 0×          | 4            | 4     | 5       | Runs locally on the home-lab Sparks so nothing it reads leaves the network; unlimited and won't refuse security/RE work. Use this explicit model ID rather than `pi`'s `default` alias. Slow on large tasks. |
-| `codex`       | `gpt-6.2-sol`         | 1×          | 8            | 5     | 4       | Good for mechanical edits and quick sanity checks on focused diffs. Can be rigid in chat and leave code rough around the edges. |
-| `codex`       | `gpt-6.3-astra`       | ≈2×         | 10           | 9     | 10      | Top pick for UI/UX and demanding interactive work. Provisional cost tier until we see a full week of varied use. Can repeat a visual style across alternatives. Trails Neon and Opus on repo Q&A. |
-| `opencode`    | `opencode-go/glm-5.3` | —           | 5            | 5     | 6       | Hosted full GLM; trails frontier on general coding and runs slow, but punches well above its tier on security, auditing, RE, and repo Q&A without cloud-filter refusals. OpenCode Go has weekly caps. Available efforts are `low`, `high`, and `max`. |
-| `antigravity` | `gemini-4-neon`       | ≈2×         | 9            | 8     | 10      | Easy to steer when talking through tradeoffs. Strong at natural copy and answering questions across a repo. Weaker than Claude on 3D and vision. |
-| `cursor`      | `grok-4.6`            | —           | 5            | 6     | 6       | Grok Build in T3. Check the active provider ID and native X search availability for X research. Blunt, plain-English reviewer with occasional jargon quirks. |
-| `claudeAgent` | `claude-opus-5-5`     | ≈2×         | 9            | 8     | 8       | Thorough on migrations, repros, and audits. Can over-check details or spin on minor feedback. Can silently downgrade cyber/RE turns to Opus 4.8. |
-| `claudeAgent` | `claude-fable-5-2`    | ≈10×        | 10           | 9     | 7       | Strong at challenging a premise, exploring distinct design directions, and carrying an open-ended brief independently. Looser on test details than Opus. Fable can use half of Claude's weekly allowance. Its cost is ≈10× Sol against that cap or ≈5× against the shared pool. Can silently downgrade/block cyber turns. |
+| `pi`          | `spark/GLM-5.3-Flash` | 0×          | 4            | 4     | 5       | Local on home-lab Sparks (private, unlimited, no RE refusals). Good for watch/polling loops; slow and spins on open-ended debugging. Use this explicit ID, not `default`, and set effort (`low`/`high`/`max`; T3 defaults to `max`). |
+| `codex`       | `gpt-6.2-sol`         | 1×          | 7            | 5     | 4       | Sharp 1× reviewer for subtle concurrency/lifecycle races (often catches bugs Opus and Neon miss), mechanical edits, and focused diffs. Rigid in chat, rough code polish; `cyberPolicy` blocks on RE. |
+| `codex`       | `gpt-6.3-astra`       | ≈2×         | 9            | 9     | 9       | Standout for UI/UX prototyping, bounded engineering, and deep bug-hunting; warm and non-defensive. Early runs show unattended spinning/symptom-chasing, needless hedging, lossy prose rewrites, visual repetition across alternatives, and weak repo Q&A; `cyberPolicy` blocks on RE. Provisional (early, narrow sample). |
+| `opencode`    | `opencode-go/glm-5.3` | —           | 5            | 5     | 6       | Hosted full GLM; trails frontier on general coding with slow tail latency, but reliable on deep firmware RE, security, and repo Q&A with zero refusals. Pair with Neon for writeups. Weekly caps; efforts: `low`, `high`, `max`. |
+| `antigravity` | `gemini-4-neon`       | ≈2×         | 9            | 8     | 9       | Everyday interactive driver, human-voice copy, repo-wide audits, long-horizon orchestration, unsticking stalled threads, and plain technical explanations; heavy ARM RE verified (rare rephrasable filters). Watch for over-agreeableness (invite pushback), first-pass races/spot-checks, visual polish lagging layout/structure, weaker 3D/vision than Claude, and opening too many PRs at once. |
+| `cursor`      | `grok-4.6`            | —           | 5            | 6     | 6       | Grok Build in T3 (`cursor`; legacy `grok` retired). Blunt plain-English reviewer with occasional jargon quirks. Native X search is currently unavailable on Cursor ACP unless an X tool/MCP is present. Skip `grok-4.7` for coding. |
+| `claudeAgent` | `claude-opus-5-5`     | ≈2×         | 9            | 7     | 8       | Thorough on verifiable implementation, migrations, repros, mutation-tested reviews, and delete-only cleanup. Weak on copy and visual taste; can tunnel-vision in debugging or spin on minor feedback. Can silently downgrade cyber/RE turns to Opus 4.8. |
+| `claudeAgent` | `claude-fable-5-2`    | ≈10×        | 10           | 9     | 7       | Strongest unsupervised judgment: premise checks, zooming out, distinct designs, and blindspot reviews. Set proportionality caps (can gold-plate narrow bugs or lecture) and avoid long-lived overseers. Uses at most half of Claude's weekly allowance: ≈10× Sol against that cap, ≈5× against the shared pool. Looser on test details than Opus; can downgrade/block cyber turns. |
 
-- First choose models that can do the work well. User-facing work, including UI, API design, and copy, needs taste of at least 7. Weigh rapport in interactive threads. Keep consequential reviews cross-vendor.
-- Prefer the lowest suitable cost tier, allowing for likely retries. Use Sol for mechanical edits, focused diffs, and quick sanity checks. When costs are unknown, choose by task fit.
-- Treat Astra, Neon, and Opus as tied at `high`. Prefer Astra for UI/UX, demanding interactive work, and difficult engineering. Choose Neon for everyday discussion, repo-wide questions, and independent review of Codex work. Favor Opus for detail-heavy implementation with clear tests, audits, repros, and large migrations.
-- Reserve Fable for cases where less costly options fall short, such as a design that needs a fresh direction or a stalled judgment call without a clear test.
-- Account for remaining allowance and time to reset. If a shared limit is tight, move suitable work to another plan or local Flash. A model-specific cap can leave other models on that plan available.
-- Start at `high` for most work. Use lower effort for simple tasks. Before choosing `xhigh` for complex work or intensive verification, compare other models at `high`. Observed `xhigh` work used roughly a third more allowance on Sol and Opus and about twice as much on Neon. Astra 6.3 and Fable have too little data for reliable multipliers.
-- Choose a supported effort. Reserve `max` or higher (including `persistent`) for explicit requests. Keep fast mode off unless latency matters or the user asks.
-- For firmware, reverse engineering, binary patching, or security execution, default to `opencode-go/glm-5.3` (or `pi` `spark/GLM-5.3-Flash` when data must stay local or runs are unbounded, and `gemini-4-neon` for bounded work, noting heavy cyber is unverified). OpenAI Codex trips hard mid-run `cyberPolicy` blocks on disassembly/RE and security-flavored phrasing, and Anthropic can silently downgrade cyber turns to Opus 4.8 or hard-block live firmware/security sessions.
+- Choose models that fit the task first. User-facing work (UI, API design, copy) needs taste ≥ 7, and a note naming a weakness overrides a passing score. Weigh rapport in interactive threads, and keep consequential reviews cross-vendor.
+- Prefer the lowest suitable cost tier, accounting for retries; when cost is unknown, choose by task fit. Use Sol for focused diffs and cheap correctness/concurrency reviews, and brief Codex reviews in neutral correctness terms (security or adversarial phrasing can trip `cyberPolicy`).
+- Treat Astra 6.3, Neon, and Opus as tied on cost at `high` and pick by task fit from the table: Neon for everyday interactive work, copy, repo Q&A, and scoped orchestration (cap open PRs; pair its code with Codex or Opus review); Astra 6.3 for UI/UX, bounded engineering, and bug-hunting with explicit scope rails; Opus for verifiable implementation, audits, and migrations.
+- Reserve Fable for where cheaper options fall short (premise challenges, distinct designs, deadlocks) with clear proportionality limits.
+- Factor in remaining allowance and time to reset. When a shared limit is tight, shift suitable work to another plan or local Flash; a model-specific cap (like Fable's) can leave other models on that plan available.
+- Start at `high` for most work, lower for simple bounded tasks. Before `xhigh`, consider a better-fit model in the same tier at `high`—observed `xhigh` uses ~1.4× allowance on Sol, ~1.9× on Neon, and roughly 2× or more on comparable Opus tasks (Astra 6.3 and Fable lack enough `xhigh` data).
+- Use a supported effort, reserve `max` or higher (including `persistent`) for explicit requests, and keep fast mode off unless latency matters or the user asks (`cursor` defaults `fastMode` on for Grok).
+- For firmware, RE, binary patching, or security execution, default to `opencode-go/glm-5.3` (or local `spark/GLM-5.3-Flash` for private/unbounded runs) and `gemini-4-neon` for bounded disassembly and writeups; avoid Codex (`cyberPolicy` blocks) and Claude (silent Opus 4.8 downgrades or blocks).
