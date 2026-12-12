@@ -1,14 +1,63 @@
 {{- /* chezmoi:modify-template */ -}}
+{{- /* Own model_context_window and disable OpenAI's built-in GitHub connector
+     (connector_76869538009648d5b282a4bb21c3d157) while keeping all other local
+     Codex settings and ChatGPT apps intact. Preserve original bytes once compliant. */ -}}
 {{- $original := .chezmoi.stdin -}}
-{{- $config := fromToml $original -}}
+{{- /* Normalize physical CRLF before parsing so toToml fallback does not turn
+     multiline string line endings into literal \r\n escapes. */ -}}
+{{- $config := fromToml ($original | replace "\r\n" "\n") -}}
 {{- $window := int64 872000 -}}
-{{- $current := get $config "model_context_window" -}}
-{{- if not (hasKey $config "model_context_window") -}}
-  {{- /* Prepend the root key before any TOML tables and keep the original formatting. */ -}}
-  {{- printf "model_context_window = %d\n%s" $window $original -}}
-{{- else if and (kindIs "int64" $current) (eq $current $window) -}}
+{{- $githubConnector := "connector_76869538009648d5b282a4bb21c3d157" -}}
+{{- $hasWindow := hasKey $config "model_context_window" -}}
+{{- $currentWindow := get $config "model_context_window" -}}
+{{- $windowOk := and $hasWindow (kindIs "int64" $currentWindow) (eq $currentWindow $window) -}}
+{{- $hasApps := hasKey $config "apps" -}}
+{{- $apps := dict -}}
+{{- $hasAppsMap := and $hasApps (kindIs "map" (get $config "apps")) -}}
+{{- if $hasAppsMap -}}
+  {{- $apps = get $config "apps" -}}
+{{- end -}}
+{{- $github := dict -}}
+{{- $hasGithubMap := and $hasAppsMap (hasKey $apps $githubConnector) (kindIs "map" (get $apps $githubConnector)) -}}
+{{- if $hasGithubMap -}}
+  {{- $github = get $apps $githubConnector -}}
+{{- end -}}
+{{- $githubOk := and $hasGithubMap (hasKey $github "enabled") (kindIs "bool" (get $github "enabled")) (not (get $github "enabled")) -}}
+{{- $githubBlock := printf "[apps.%s]\nenabled = false\n" $githubConnector -}}
+{{- $bom := "" -}}
+{{- $body := $original -}}
+{{- if hasPrefix "\ufeff" $original -}}
+  {{- $bom = "\ufeff" -}}
+  {{- $body = trimPrefix "\ufeff" $original -}}
+{{- end -}}
+{{- if and $windowOk $githubOk -}}
   {{- $original -}}
+{{- else if eq (trim $body) "" -}}
+  {{- printf "%smodel_context_window = %d\n\n%s" $bom $window $githubBlock -}}
+{{- else if and (or $windowOk (not $hasWindow)) (or $githubOk (not $hasApps)) -}}
+  {{- /* Splice only missing managed entries so existing comments and formatting stay intact. */ -}}
+  {{- $out := $body -}}
+  {{- if not $windowOk -}}
+    {{- $out = printf "model_context_window = %d\n%s" $window $out -}}
+  {{- end -}}
+  {{- if not $githubOk -}}
+    {{- if or (hasSuffix "\n\n" $out) (hasSuffix "\r\n\r\n" $out) -}}
+      {{- $out = printf "%s%s" $out $githubBlock -}}
+    {{- else if hasSuffix "\n" $out -}}
+      {{- $out = printf "%s\n%s" $out $githubBlock -}}
+    {{- else -}}
+      {{- $out = printf "%s\n\n%s" $out $githubBlock -}}
+    {{- end -}}
+  {{- end -}}
+  {{- printf "%s%s" $bom $out -}}
 {{- else -}}
-  {{- $_ := set $config "model_context_window" $window -}}
+  {{- if not $windowOk -}}
+    {{- $_ := set $config "model_context_window" $window -}}
+  {{- end -}}
+  {{- if not $githubOk -}}
+    {{- $_ := set $github "enabled" false -}}
+    {{- $_ := set $apps $githubConnector $github -}}
+    {{- $_ := set $config "apps" $apps -}}
+  {{- end -}}
   {{- toToml $config -}}
 {{- end -}}

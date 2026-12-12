@@ -203,7 +203,9 @@ extra_bins = ["opencode2"]
         mise = self.seed(".config/mise/config.toml", '[tools]\nnode = "24.22.1"\nruby = "3.4"\n')
         local = self.seed(
             ".codex/config.toml",
-            'model_context_window = 872000\n[mcp_servers.local]\ncommand = "local-server"\n',
+            'model_context_window = 872000\n'
+            '[mcp_servers.local]\ncommand = "local-server"\n\n'
+            '[apps.connector_76869538009648d5b282a4bb21c3d157]\nenabled = false\n',
         )
         original = local.read_bytes()
         self.apply()
@@ -1202,41 +1204,284 @@ signingMethod = "none"
                 self.assertIn(".claude/settings.json", managed)
 
     def test_codex_config_creates_private_file(self):
+        github_id = "connector_76869538009648d5b282a4bb21c3d157"
+        expected = (
+            "model_context_window = 872000\n\n"
+            f"[apps.{github_id}]\n"
+            "enabled = false\n"
+        )
         self.configure("standalone")
         config = self.home / ".codex/config.toml"
         self.apply()
-        self.assertEqual(config.read_bytes(), b"model_context_window = 872000\n")
+        self.assertEqual(config.read_text(), expected)
+        parsed = tomllib.loads(config.read_text())
+        self.assertIs(type(parsed["model_context_window"]), int)
+        self.assertEqual(parsed["model_context_window"], 872000)
+        self.assertIs(type(parsed["apps"][github_id]["enabled"]), bool)
+        self.assertFalse(parsed["apps"][github_id]["enabled"])
         if os.name != "nt":
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        first = config.read_bytes()
+        self.apply()
+        self.assertEqual(config.read_bytes(), first)
+        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
+        self.chezmoi("verify", str(config))
 
-    def test_codex_config_merges_only_context_window(self):
+        # Whitespace-only existing config renders cleanly without blank padding.
+        self.seed(".codex/config.toml", "   \n\n")
+        self.chezmoi("apply", str(config))
+        self.assertEqual(config.read_text(), expected)
+        self.chezmoi("verify", str(config))
+
+    def test_codex_config_merges_and_preserves_local_tables_and_sibling_keys(self):
+        github_id = "connector_76869538009648d5b282a4bb21c3d157"
         self.configure()
+        config = self.home / ".codex/config.toml"
+
+        # 1. Additive splice when both managed keys are missing preserves comments and layout.
         local = (
             '# Keep local formatting\nmodel = "gpt-6.3-astra"\n\n'
+            '[features]\napps = true\n\n'
+            '[plugins."sample@official"]\nenabled = true\n\n'
+            '[mcp_servers.local]\ncommand = "local-server"\n\n'
+            '[desktop]\ntheme = "dark"\n\n'
+            '[projects."/tmp/demo"]\ntrust_level = "trusted"\n\n'
+            '[tui]\nnotifications = true\n'
+        )
+        self.seed(".codex/config.toml", local)
+        self.chezmoi("apply", str(config))
+        self.assertEqual(
+            config.read_text(),
+            f"model_context_window = 872000\n{local}\n[apps.{github_id}]\nenabled = false\n",
+        )
+        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
+        self.chezmoi("verify", str(config))
+
+        # 2. Adding only the GitHub connector to an existing config without trailing newline.
+        no_newline = 'model_context_window = 872000\n# comment\n[features]\napps = true'
+        self.seed(".codex/config.toml", no_newline)
+        self.chezmoi("apply", str(config))
+        self.assertEqual(
+            config.read_text(),
+            f"{no_newline}\n\n[apps.{github_id}]\nenabled = false\n",
+        )
+        self.chezmoi("verify", str(config))
+
+        # 3. Adding only model_context_window when the connector is already disabled.
+        only_connector = f'# comment\n[apps.{github_id}]\nenabled = false\n'
+        self.seed(".codex/config.toml", only_connector)
+        self.chezmoi("apply", str(config))
+        self.assertEqual(config.read_text(), f"model_context_window = 872000\n{only_connector}")
+        self.chezmoi("verify", str(config))
+
+        # 4. Merging into existing [apps.*] tables and sibling keys under the GitHub connector.
+        with_apps = (
+            'model_auto_compact_token_limit = 200000\n'
+            + local
+            + '\n[apps.connector_other]\nenabled = true\n\n'
+            + f'[apps.{github_id}]\ncustom_setting = "keep"\n'
+        )
+        self.seed(".codex/config.toml", with_apps)
+        self.chezmoi("apply", str(config))
+        merged = tomllib.loads(config.read_text())
+        self.assertIs(type(merged["model_context_window"]), int)
+        self.assertEqual(merged["model_context_window"], 872000)
+        self.assertEqual(merged["model_auto_compact_token_limit"], 200000)
+        self.assertEqual(merged["features"], {"apps": True})
+        self.assertEqual(merged["plugins"], {"sample@official": {"enabled": True}})
+        self.assertEqual(merged["mcp_servers"], {"local": {"command": "local-server"}})
+        self.assertEqual(merged["desktop"], {"theme": "dark"})
+        self.assertEqual(merged["projects"], {"/tmp/demo": {"trust_level": "trusted"}})
+        self.assertEqual(merged["tui"], {"notifications": True})
+        self.assertEqual(merged["apps"]["connector_other"], {"enabled": True})
+        self.assertEqual(merged["apps"][github_id], {"enabled": False, "custom_setting": "keep"})
+        self.assertIs(type(merged["apps"][github_id]["enabled"]), bool)
+        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
+        self.chezmoi("verify", str(config))
+
+        # 5. Inline [apps] table, UTF-8 BOM + comment splice, and CRLF multiline strings.
+        inline_apps = 'model_context_window = 872000\napps = { connector_other = { enabled = true } }\n'
+        self.seed(".codex/config.toml", inline_apps)
+        self.chezmoi("apply", str(config))
+        parsed = tomllib.loads(config.read_text())
+        self.assertIs(type(parsed["model_context_window"]), int)
+        self.assertEqual(parsed["model_context_window"], 872000)
+        self.assertEqual(parsed["apps"]["connector_other"], {"enabled": True})
+        self.assertIs(type(parsed["apps"][github_id]["enabled"]), bool)
+        self.assertFalse(parsed["apps"][github_id]["enabled"])
+        self.chezmoi("verify", str(config))
+
+        bom_body = '# keep BOM comment\nmodel = "gpt-6.3-astra"\n'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_bytes(("\ufeff" + bom_body).encode("utf-8"))
+        self.chezmoi("apply", str(config))
+        bom_text = config.read_bytes().decode("utf-8")
+        self.assertEqual(
+            bom_text,
+            f"\ufeffmodel_context_window = 872000\n{bom_body}\n[apps.{github_id}]\nenabled = false\n",
+        )
+        bom_parsed = tomllib.loads(bom_text.removeprefix("\ufeff"))
+        self.assertEqual(bom_parsed["model_context_window"], 872000)
+        self.assertEqual(bom_parsed["model"], "gpt-6.3-astra")
+        self.assertFalse(bom_parsed["apps"][github_id]["enabled"])
+        self.chezmoi("verify", str(config))
+
+        crlf_multiline = (
+            "[apps.connector_other]\r\n"
+            "enabled = true\r\n"
+            "[mcp_servers.local.env]\r\n"
+            'VALUE = """\r\none\r\ntwo\r\n"""\r\n'
+            "LITERAL = '''\r\nalpha\r\nbeta\r\n'''\r\n"
+            'ESCAPED = "a\\r\\nb"\r\n'
+        )
+        expected_env = tomllib.loads(crlf_multiline)["mcp_servers"]["local"]["env"]
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_bytes(crlf_multiline.encode("utf-8"))
+        self.chezmoi("apply", str(config))
+        crlf_parsed = tomllib.loads(config.read_text())
+        self.assertEqual(crlf_parsed["mcp_servers"]["local"]["env"], expected_env)
+        self.assertEqual(crlf_parsed["apps"]["connector_other"], {"enabled": True})
+        self.assertFalse(crlf_parsed["apps"][github_id]["enabled"])
+        self.assertEqual(crlf_parsed["model_context_window"], 872000)
+        self.chezmoi("verify", str(config))
+
+    def test_codex_config_replaces_non_compliant_values(self):
+        github_id = "connector_76869538009648d5b282a4bb21c3d157"
+        self.configure()
+        config = self.home / ".codex/config.toml"
+        base = (
+            'model_auto_compact_token_limit = 200000\n'
+            'model = "gpt-6.3-astra"\n'
+            '[features]\napps = true\n'
             '[mcp_servers.local]\ncommand = "local-server"\n'
         )
-        config = self.seed(".codex/config.toml", local)
-        self.chezmoi("apply", str(config))
-        self.assertEqual(config.read_text(), "model_context_window = 872000\n" + local)
-        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
 
-        local = 'model_auto_compact_token_limit = 200000\n' + local
-        for value in ('272000', '872000.0', '"872000"'):
-            with self.subTest(value=value):
-                self.seed(".codex/config.toml", f"model_context_window = {value}\n" + local)
+        # Non-compliant model_context_window values (wrong int, float, string, bool, array, table).
+        for label, prefix in [
+            ("wrong_int", "model_context_window = 272000\n"),
+            ("float", "model_context_window = 872000.0\n"),
+            ("string", 'model_context_window = "872000"\n'),
+            ("bool", "model_context_window = false\n"),
+            ("array", "model_context_window = [872000]\n"),
+            ("table", "[model_context_window]\nvalue = 872000\n"),
+        ]:
+            with self.subTest(window=label):
+                body = (
+                    f"{base}\n{prefix}" if label == "table" else f"{prefix}{base}"
+                ) + f"\n[apps.{github_id}]\nenabled = false\n"
+                self.seed(".codex/config.toml", body)
                 self.chezmoi("apply", str(config))
                 merged = tomllib.loads(config.read_text())
                 window = merged.pop("model_context_window")
+                apps = merged.pop("apps")
                 self.assertIs(type(window), int)
                 self.assertEqual(window, 872000)
-                self.assertEqual(merged, tomllib.loads(local))
+                self.assertEqual(apps, {github_id: {"enabled": False}})
+                self.assertEqual(merged, tomllib.loads(base))
                 self.chezmoi("verify", str(config))
 
+        # Non-compliant enabled values preserve sibling keys and other apps.
+        for label, enabled_snippet in [
+            ("true", "enabled = true\n"),
+            ("string_false", 'enabled = "false"\n'),
+            ("int_zero", "enabled = 0\n"),
+            ("array", "enabled = [false]\n"),
+            ("subtable", f"[apps.{github_id}.enabled]\nflag = false\n"),
+        ]:
+            with self.subTest(enabled=label):
+                body = (
+                    "model_context_window = 872000\n"
+                    + base
+                    + "\n[apps.connector_other]\nenabled = true\n"
+                    + f"\n[apps.{github_id}]\ncustom = \"keep\"\n"
+                    + enabled_snippet
+                )
+                self.seed(".codex/config.toml", body)
+                self.chezmoi("apply", str(config))
+                merged = tomllib.loads(config.read_text())
+                self.assertIs(type(merged["apps"][github_id]["enabled"]), bool)
+                self.assertFalse(merged["apps"][github_id]["enabled"])
+                self.assertEqual(merged["apps"][github_id]["custom"], "keep")
+                self.assertEqual(merged["apps"]["connector_other"], {"enabled": True})
+                self.assertEqual(merged["features"], {"apps": True})
+                self.chezmoi("verify", str(config))
+
+        # Non-map apps values (scalar or array of tables) are replaced cleanly.
+        for label, apps_snippet in [
+            ("string", 'apps = "disabled"\n'),
+            ("bool", "apps = false\n"),
+            ("int", "apps = 0\n"),
+            ("array_of_tables", "[[apps]]\nname = \"old\"\n"),
+        ]:
+            with self.subTest(apps=label):
+                body = (
+                    f"{base}\n{apps_snippet}"
+                    if label == "array_of_tables"
+                    else f"model_context_window = 872000\n{apps_snippet}{base}"
+                )
+                self.seed(".codex/config.toml", body)
+                self.chezmoi("apply", str(config))
+                merged = tomllib.loads(config.read_text())
+                self.assertIs(type(merged["model_context_window"]), int)
+                self.assertEqual(merged["model_context_window"], 872000)
+                self.assertEqual(merged["apps"], {github_id: {"enabled": False}})
+                self.assertIs(type(merged["apps"][github_id]["enabled"]), bool)
+                self.assertEqual(merged["features"], {"apps": True})
+                self.chezmoi("verify", str(config))
+
+        # Non-map connector values under [apps] are replaced while keeping sibling apps.
+        for label, connector_snippet in [
+            ("string", f'[apps]\n{github_id} = "off"\n[apps.connector_other]\nenabled = true\n'),
+            ("bool", f"[apps]\n{github_id} = false\n[apps.connector_other]\nenabled = true\n"),
+            ("array_of_tables", f"[apps.connector_other]\nenabled = true\n[[apps.{github_id}]]\nenabled = false\n"),
+        ]:
+            with self.subTest(connector=label):
+                self.seed(".codex/config.toml", f"model_context_window = 872000\n{base}\n{connector_snippet}")
+                self.chezmoi("apply", str(config))
+                merged = tomllib.loads(config.read_text())
+                self.assertEqual(merged["apps"]["connector_other"], {"enabled": True})
+                self.assertEqual(merged["apps"][github_id], {"enabled": False})
+                self.assertIs(type(merged["apps"][github_id]["enabled"]), bool)
+                self.chezmoi("verify", str(config))
+
+    def test_codex_config_preserves_compliant_file_byte_for_byte(self):
+        github_id = "connector_76869538009648d5b282a4bb21c3d157"
+        self.configure()
+        original = (
+            '# Custom header comment\n'
+            'model = "gpt-6.3-astra"\n'
+            'model_context_window = 872_000  # keep underscore literal\n\n'
+            '[features]\n'
+            'apps = true\n\n'
+            f'[apps.{github_id}]\n'
+            '# Keep comment and key order\n'
+            'custom = "keep"\n'
+            'enabled = false'
+        )
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_bytes(original.encode("utf-8"))
+        self.chezmoi("apply", str(config))
+        self.assertEqual(config.read_bytes(), original.encode("utf-8"))
+        if os.name != "nt":
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.chezmoi("diff", str(config)).stdout, "")
+        self.chezmoi("verify", str(config))
+
     def test_codex_config_respects_agents_module(self):
+        github_id = "connector_76869538009648d5b282a4bb21c3d157"
         self.configure(modules={"agents": False})
-        config = self.seed(".codex/config.toml", "model_context_window = 272000\n")
+        existing = f"model_context_window = 272000\n[apps.{github_id}]\nenabled = true\n"
+        config = self.seed(".codex/config.toml", existing)
         self.apply()
-        self.assertEqual(config.read_text(), "model_context_window = 272000\n")
+        self.assertEqual(config.read_text(), existing)
+
+        for platform, profile in [("darwin", "standalone"), ("linux", "omarchy"), ("windows", "standalone")]:
+            with self.subTest(platform=platform, profile=profile):
+                self.platform = platform
+                self.configure(profile)
+                managed = self.chezmoi("managed").stdout.splitlines()
+                self.assertIn(".codex/config.toml", managed)
 
 
 if __name__ == "__main__":
