@@ -13,7 +13,7 @@ On macOS (`tools` module), this repo manages:
 Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and per-host `[hosts.<hostname>]`) and mode:
 
 - **`sticky`**: unprivileged xattr (`tmutil addexclusion <path>`), applied automatically on existing paths during `chezmoi apply` / `tm-exclusions apply`.
-- **`fixed`**: fixed-path rule in `/Library/Preferences/com.apple.TimeMachine.plist` (`sudo tmutil addexclusion -p <path>`). Required for live SQLite databases (where WAL/SHM recreation or `VACUUM` strips sticky xattrs) and system paths under `/Library`. Setting `wal = true` expands `<path>` to `<path>`, `<path>-wal`, and `<path>-shm`.
+- **`fixed`**: fixed-path rule in `/Library/Preferences/com.apple.TimeMachine.plist` (`sudo tmutil addexclusion -p <path>`). Required for live SQLite databases (where WAL/SHM recreation or `VACUUM` strips sticky xattrs), system paths under `/Library`, and TCC-protected app containers (such as Discord) where macOS App Data Protection blocks non-FDA sticky xattr updates. Setting `wal = true` expands `<path>` to `<path>`, `<path>-wal`, and `<path>-shm`.
 - **`volumes`**: volume UUID rule (`sudo tmutil addexclusion -v /Volumes/<Name>`), tracked against `ExcludedVolumeUUIDs`.
 
 `~/.t3/userdata/` itself is **not** excluded (settings, secrets, attachments, and providers remain backed up hourly), and `~/Backups/sqlite-daily/` stays `[Included]` so daily compressed SQLite archives are copied once per day and retained in weekly Time Machine snapshots.

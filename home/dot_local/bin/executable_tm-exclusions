@@ -11,6 +11,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass
 import datetime as dt
+import errno
 import os
 from pathlib import Path
 import plistlib
@@ -306,6 +307,28 @@ def load_manifest(config_path: Path, host: str, home: str | None = None) -> list
 # macOS inspection helpers
 # ---------------------------------------------------------------------------
 
+def safe_realpath(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return path
+
+
+def path_probe(path: str) -> str:
+    """Return 'exists', 'absent', or 'denied' without swallowing PermissionError."""
+    try:
+        os.stat(path)
+        return "exists"
+    except PermissionError:
+        return "denied"
+    except FileNotFoundError:
+        return "absent"
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return "denied"
+        return "absent"
+
+
 def read_tm_plist(plist_path: Path | None = None) -> tuple[list[str], set[str], set[str], bool]:
     """Return (raw_skip_paths, normalized_skip_paths, volume_uuids, readable)."""
     path = plist_path or Path(os.environ.get("TM_PREFS_PLIST", DEFAULT_PLIST))
@@ -321,12 +344,13 @@ def read_tm_plist(plist_path: Path | None = None) -> tuple[list[str], set[str], 
     norm_skips: set[str] = set()
     for p in raw_skips:
         norm_skips.add(p)
-        norm_skips.add(os.path.realpath(p))
+        norm_skips.add(safe_realpath(p))
     uuids = {u.upper() for u in (data.get("ExcludedVolumeUUIDs") or []) if isinstance(u, str)}
     return raw_skips, norm_skips, uuids, True
 
 
-def tmutil_is_excluded(path: str) -> bool:
+def tmutil_check_excluded(path: str) -> str:
+    """Return 'excluded', 'included', 'denied', or 'error'."""
     try:
         proc = subprocess.run(
             ["tmutil", "isexcluded", path],
@@ -335,8 +359,17 @@ def tmutil_is_excluded(path: str) -> bool:
             timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return proc.returncode == 0 and proc.stdout.strip().startswith("[Excluded]")
+        return "error"
+    if proc.returncode == 0:
+        return "excluded" if proc.stdout.strip().startswith("[Excluded]") else "included"
+    combined = (proc.stderr + "\n" + proc.stdout).lower()
+    if "operation not permitted" in combined or "permission denied" in combined:
+        return "denied"
+    return "error"
+
+
+def tmutil_is_excluded(path: str) -> bool:
+    return tmutil_check_excluded(path) == "excluded"
 
 
 def get_volume_uuid(path: str) -> str | None:
@@ -377,12 +410,12 @@ def mdfind_sticky_exclusions() -> list[str]:
 
 def path_in_set(path: str, normalized_set: set[str]) -> bool:
     norm = path.rstrip("/") or "/"
-    return norm in normalized_set or os.path.realpath(norm) in normalized_set
+    return norm in normalized_set or safe_realpath(norm) in normalized_set
 
 
 def path_covered_by_manifest(path: str, declared_roots: set[str]) -> bool:
     """True if `path` equals or lies beneath any declared exclusion root."""
-    for candidate in (path.rstrip("/") or "/", os.path.realpath(path)):
+    for candidate in (path.rstrip("/") or "/", safe_realpath(path)):
         if candidate in declared_roots:
             return True
         for root in declared_roots:
@@ -423,9 +456,12 @@ def evaluate_entry(
 ) -> tuple[str, list[str]]:
     """Return (status, missing_targets) where status is 'OK', 'MISSING', or 'ABSENT'."""
     if entry.mode == "sticky":
-        if not os.path.exists(entry.path):
+        state = path_probe(entry.path)
+        if state == "absent":
             return "ABSENT", []
-        if path_in_set(entry.path, norm_skips) or tmutil_is_excluded(entry.path):
+        if path_in_set(entry.path, norm_skips):
+            return "OK", []
+        if state == "exists" and tmutil_is_excluded(entry.path):
             return "OK", []
         return "MISSING", [entry.path]
 
@@ -434,20 +470,31 @@ def evaluate_entry(
             return "ABSENT", []
         uuid = get_volume_uuid(entry.path)
         in_plist = plist_readable and uuid is not None and uuid in volume_uuids
-        if in_plist and tmutil_is_excluded(entry.path):
+        if in_plist and tmutil_check_excluded(entry.path) in ("excluded", "denied"):
             return "OK", []
         return "MISSING", [entry.path]
 
     # fixed (optionally with wal = true)
+    # On TCC-protected paths (macOS App Data Protection / com.apple.macl),
+    # os.stat() raises EPERM/EACCES and non-FDA tmutil isexcluded fails with
+    # "Operation not permitted". Trust SkipPaths directly when present, and
+    # treat unreadable-but-protected paths as MISSING (not ABSENT) when absent
+    # from SkipPaths.
     targets = entry.target_paths()
-    main_exists = os.path.exists(entry.path)
+    main_state = path_probe(entry.path)
     missing: list[str] = []
     ok_count = 0
     for target in targets:
+        target_state = main_state if target == entry.path else path_probe(target)
         in_skip = plist_readable and path_in_set(target, norm_skips)
-        if in_skip and (not os.path.exists(target) or tmutil_is_excluded(target)):
-            ok_count += 1
-        elif os.path.exists(target) or (entry.wal and main_exists):
+        if in_skip:
+            if target_state in ("absent", "denied"):
+                ok_count += 1
+            elif tmutil_check_excluded(target) in ("excluded", "denied"):
+                ok_count += 1
+            else:
+                missing.append(target)
+        elif target_state in ("exists", "denied") or (entry.wal and main_state in ("exists", "denied")):
             missing.append(target)
     if missing:
         return "MISSING", missing
@@ -529,7 +576,7 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
         by_cat[e.category].append((e, status, missing))
         for t in e.target_paths():
             declared_roots.add(t.rstrip("/") or "/")
-            declared_roots.add(os.path.realpath(t))
+            declared_roots.add(safe_realpath(t))
 
     for cat, rows in by_cat.items():
         print(f"[{cat}]")
@@ -865,10 +912,15 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
         print(f"[{cat}]")
         cat_kb = 0
         for e in items:
-            existing = [p for p in e.target_paths() if os.path.exists(p)]
+            states = [(p, path_probe(p)) for p in e.target_paths()]
+            existing = [p for p, st in states if st == "exists"]
+            denied = [p for p, st in states if st == "denied"]
             disp = contract_home(e.path, home)
             if not existing:
-                print(f"  {'ABSENT':>10}  {disp}")
+                if denied:
+                    print(f"  {'DENIED':>10}  {disp}  (permission denied / TCC protected)")
+                else:
+                    print(f"  {'ABSENT':>10}  {disp}")
                 continue
             proc = subprocess.run(["du", "-sk", *existing], text=True, capture_output=True)
             kb = 0

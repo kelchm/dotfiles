@@ -48,12 +48,14 @@ class ManifestSchemaTests(unittest.TestCase):
     def test_repo_manifest_loads_and_filters_by_host(self):
         fake_home = "/Users/tester"
         hyperion = TM.load_manifest(MANIFEST_PATH, host="hyperion", home=fake_home)
+        persephone = TM.load_manifest(MANIFEST_PATH, host="persephone", home=fake_home)
         other = TM.load_manifest(MANIFEST_PATH, host="other-mac", home=fake_home)
 
         hyperion_paths = {e.raw_path for e in hyperion}
+        persephone_paths = {e.raw_path for e in persephone}
         other_paths = {e.raw_path for e in other}
 
-        # Host-specific entries appear only on hyperion.
+        # Host-specific entries appear only on their owning host.
         for host_only in (
             "/Volumes/RustBuildCache",
             "/private/var/lib/linux-builder/nixos.qcow2",
@@ -62,7 +64,20 @@ class ManifestSchemaTests(unittest.TestCase):
             "~/Library/Application Support/Ritornel/library.db",
         ):
             self.assertIn(host_only, hyperion_paths)
+            self.assertNotIn(host_only, persephone_paths)
             self.assertNotIn(host_only, other_paths)
+
+        for persephone_only in (
+            "~/.ollama/models",
+            "~/Library/Application Support/Steam/steamapps",
+            "~/Library/Application Support/Autodesk/webdeploy",
+            "~/.platformio/packages",
+            "~/Library/Application Support/BambuStudio/log",
+            "~/Library/Application Support/Ritornel/cache",
+        ):
+            self.assertIn(persephone_only, persephone_paths)
+            self.assertNotIn(persephone_only, hyperion_paths)
+            self.assertNotIn(persephone_only, other_paths)
 
         # Key shared exclusions exist on every host.
         for shared in (
@@ -74,17 +89,29 @@ class ManifestSchemaTests(unittest.TestCase):
             "~/.rustup",
             "~/.npm",
             "~/.bun",
+            "~/.local/share/mise/installs",
+            "~/.local/share/mise/http-tarballs",
             "~/Library/Developer/Xcode/DerivedData",
             "~/Library/Developer/CoreSimulator",
-            "~/Library/Application Support/discord/Cache",
+            "~/Library/Application Support/Spotify/PersistentCache",
+            "~/Library/Roon/Cache",
+            "~/Library/Application Support/Claude/vm_bundles",
+            "~/Library/Application Support/Claude/Cache",
+            "~/Library/Application Support/Claude/Code Cache",
+            "~/Library/Application Support/Claude/claude-code-vm",
             "/Library/Application Support/Logi/LogiOptionsPlus/depots",
+            "/Library/Application Support/Logi/LogiOptionsPlus/cache",
+            "~/Library/Application Support/discord/Cache",
             "~/.t3/worktrees",
             "~/.t3/caches",
             "~/.t3/scratch",
+            "~/.t3/tools",
+            "~/.t3/userdata/speech/models",
             "~/.t3/userdata/logs",
             "~/.t3/userdata/browser-artifacts",
             "~/Library/Application Support/t3code-v2/Cache",
             "~/Library/Application Support/t3code-v2/Code Cache",
+            "~/.codex/cache",
             "~/Library/Application Support/Codex/artifact-sessions/runtime-generations",
             "~/.codex/logs_2.sqlite",
             "~/.t3/userdata/statev2.sqlite",
@@ -93,17 +120,23 @@ class ManifestSchemaTests(unittest.TestCase):
         ):
             self.assertIn(shared, other_paths)
 
-        # User state, Cargo config/credentials, legacy frozen state.sqlite, and daily
-        # backup target are never excluded wholesale.
+        # Discord cache must be fixed (-p) due to macOS App Data Protection (com.apple.macl).
+        discord_entry = next(e for e in other if e.raw_path == "~/Library/Application Support/discord/Cache")
+        self.assertEqual(discord_entry.mode, "fixed")
+
+        # User state, Cargo config/credentials, legacy frozen state.sqlite, unverified
+        # IndexedDB, and daily backup target are never excluded wholesale.
         for protected in (
             "~/.cargo",
             "~/.t3",
             "~/.t3/userdata",
             "~/.t3/userdata/state.sqlite",
+            "~/Library/Application Support/t3code-v2/IndexedDB",
             "~/Backups",
             "~/Backups/sqlite-daily",
         ):
             self.assertNotIn(protected, hyperion_paths)
+            self.assertNotIn(protected, persephone_paths)
 
     def test_wal_expansion_and_backed_up_db_alignment(self):
         entries = TM.load_manifest(MANIFEST_PATH, host="hyperion", home="/Users/tester")
@@ -516,6 +549,67 @@ class TmExclusionsCliTests(unittest.TestCase):
         ap = self.run_cli("apply", "--dry-run", env=env)
         self.assertEqual(ap.returncode, 0, ap.stderr)
         self.assertIn("could not read", ap.stderr)
+
+    def test_tcc_denied_fixed_path_uses_skip_paths_without_crashing_or_marking_absent(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("chmod 000 does not enforce EACCES as root")
+
+        tcc_manifest = self.base / "tcc-exclusions.toml"
+        tcc_manifest.write_text(
+            '[[caches.fixed]]\n'
+            'path = "~/Library/Application Support/discord/Cache"\n'
+            'reason = "Discord TCC-protected cache"\n\n'
+            '[[caches.fixed]]\n'
+            'path = "~/Library/Application Support/not-installed/Cache"\n'
+            'reason = "Absent app cache"\n',
+            encoding="utf-8",
+        )
+        discord_dir = self.home / "Library/Application Support/discord"
+        discord_cache = discord_dir / "Cache"
+        discord_cache.mkdir(parents=True)
+        discord_dir.chmod(0o000)
+        self.addCleanup(lambda: discord_dir.chmod(0o700) if discord_dir.exists() else None)
+
+        env, _, _, plist_file = self.make_stubs()
+        env["TM_EXCLUSIONS_CONFIG"] = str(tcc_manifest)
+        # Simulate non-FDA tmutil failing with Operation not permitted on TCC paths.
+        stub_bin = Path(env["PATH"].split(":")[0])
+        (stub_bin / "tmutil").write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "if sys.argv[1:2] == ['isexcluded']:\n"
+            "    print('Operation not permitted', file=sys.stderr)\n"
+            "    raise SystemExit(1)\n"
+            "raise SystemExit(0)\n",
+            encoding="utf-8",
+        )
+        (stub_bin / "tmutil").chmod(0o755)
+
+        # 1. Not yet in SkipPaths -> MISSING (not ABSENT), apply prints sudo -p command, sizes shows DENIED.
+        st_missing = self.run_cli("status", env=env)
+        self.assertEqual(st_missing.returncode, 1)
+        self.assertIn("MISSING fixed     ~/Library/Application Support/discord/Cache", st_missing.stdout)
+        self.assertIn("ABSENT  fixed     ~/Library/Application Support/not-installed/Cache", st_missing.stdout)
+
+        ap_missing = self.run_cli("apply", env=env)
+        self.assertEqual(ap_missing.returncode, 0)
+        self.assertIn("sudo tmutil addexclusion -p", ap_missing.stderr)
+        self.assertIn("discord/Cache", ap_missing.stderr)
+
+        sz = self.run_cli("sizes", env=env)
+        self.assertEqual(sz.returncode, 0, sz.stderr)
+        self.assertIn("DENIED  ~/Library/Application Support/discord/Cache", sz.stdout)
+        self.assertIn("ABSENT  ~/Library/Application Support/not-installed/Cache", sz.stdout)
+
+        # 2. Present in SkipPaths -> OK directly from SkipPaths even when stat + tmutil isexcluded are denied.
+        with plist_file.open("wb") as f:
+            plistlib.dump({"SkipPaths": [str(discord_cache)], "ExcludedVolumeUUIDs": []}, f)
+        st_ok = self.run_cli("status", env=env)
+        self.assertEqual(st_ok.returncode, 0, st_ok.stdout + st_ok.stderr)
+        self.assertIn("OK      fixed     ~/Library/Application Support/discord/Cache", st_ok.stdout)
+        ap_ok = self.run_cli("apply", env=env)
+        self.assertEqual(ap_ok.returncode, 0, ap_ok.stderr)
+        self.assertIn("All active Time Machine exclusions are configured.", ap_ok.stdout)
 
 
 @unittest.skipIf(os.name == "nt", "macOS backup scripts require POSIX bash")
