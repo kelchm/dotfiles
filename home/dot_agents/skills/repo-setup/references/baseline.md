@@ -47,7 +47,7 @@ Verify current state (preserving auth/network errors; HTTP 404 on `automated-sec
 
 ### Default branch ruleset
 
-For public-facing repos others may consume (check existing rulesets first with `GH_PAGER=cat gh api "repos/${OWNER_REPO}/rulesets"` so you don't create duplicates):
+For public-facing repos others may consume (check existing rulesets first with `GH_PAGER=cat gh api --paginate "repos/${OWNER_REPO}/rulesets"` so you don't create duplicates):
 
 ```bash
 GH_PAGER=cat gh api -X POST "repos/${OWNER_REPO}/rulesets" --input - <<'EOF'
@@ -80,7 +80,7 @@ GH_PAGER=cat gh api -X POST "repos/${OWNER_REPO}/rulesets" --input - <<'EOF'
 EOF
 ```
 
-When the repo has stable PR CI checks, also add a `required_status_checks` entry to `rules` (replace `<pr-check-name>` with the exact check name reported on PRs, use `integration_id: 15368` for GitHub Actions, and never require scheduled `audit.yml` jobs):
+When the repo has stable CI checks that run on every PR, also add a `required_status_checks` entry to `rules` (replace `<pr-check-name>` with the exact check name reported on PRs; `integration_id: 15368` is GitHub Actions only—replace or omit for other apps; never require path-filtered workflows or scheduled `audit.yml` jobs):
 
 ```json
 {
