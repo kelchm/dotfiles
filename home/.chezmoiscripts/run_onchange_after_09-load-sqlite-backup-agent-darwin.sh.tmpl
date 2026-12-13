@@ -57,16 +57,25 @@ fi
 
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   launchctl bootout "$domain/$label" 2>/dev/null || launchctl bootout "$domain" "$plist" 2>/dev/null || true
-  # launchctl bootout tears down asynchronously; wait briefly before bootstrapping.
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  # launchctl bootout tears down asynchronously; wait up to 5s before bootstrapping.
+  i=0
+  while [ "$i" -lt 50 ]; do
     if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
       break
     fi
     sleep 0.1
+    i=$((i + 1))
   done
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    echo "warning: $domain/$label is still tearing down (a backup may be active); reload later with: launchctl bootout $domain/$label && launchctl bootstrap $domain '$plist'" >&2
+    exit 0
+  fi
 fi
 
 launchctl enable "$domain/$label" 2>/dev/null || true
-launchctl bootstrap "$domain" "$plist"
+if ! launchctl bootstrap "$domain" "$plist"; then
+  sleep 1
+  launchctl bootstrap "$domain" "$plist"
+fi
 launchctl print "$domain/$label" >/dev/null
 {{- end }}

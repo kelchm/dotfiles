@@ -20,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 
 if sys.version_info < (3, 11):
     sys.exit(
@@ -31,6 +32,7 @@ import tomllib  # noqa: E402
 
 VALID_MODES = ("sticky", "fixed", "volumes")
 VALID_ENTRY_KEYS = frozenset({"path", "reason", "backup", "added", "notes", "wal"})
+SECTION_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 DEFAULT_PLIST = "/Library/Preferences/com.apple.TimeMachine.plist"
 
 # Noisy OS/app-managed sticky xattr prefixes suppressed by default in `status`.
@@ -240,15 +242,18 @@ def _parse_category(category: str, table: object, home: str) -> list[Entry]:
     return entries
 
 
-def load_manifest(config_path: Path, host: str, home: str | None = None) -> list[Entry]:
-    """Parse and validate exclusions.toml, returning entries active for `host`."""
+def parse_manifest_text(
+    text: str,
+    host: str,
+    home: str | None = None,
+    source_label: str = "<manifest>",
+) -> list[Entry]:
+    """Parse and validate TOML manifest text, returning entries active for `host`."""
     resolved_home = home or home_dir()
     try:
-        data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ManifestError(f"cannot read manifest {config_path}: {exc}") from exc
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ManifestError(f"invalid TOML in {config_path}: {exc}") from exc
+        raise ManifestError(f"invalid TOML in {source_label}: {exc}") from exc
 
     shared_entries: list[Entry] = []
     host_entries_by_name: dict[str, list[Entry]] = {}
@@ -286,6 +291,15 @@ def load_manifest(config_path: Path, host: str, home: str | None = None) -> list
         check_dupes(shared_entries + hentries)
 
     return shared_entries + host_entries_by_name.get(host.lower(), [])
+
+
+def load_manifest(config_path: Path, host: str, home: str | None = None) -> list[Entry]:
+    """Read, parse, and validate exclusions.toml, returning entries active for `host`."""
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ManifestError(f"cannot read manifest {config_path}: {exc}") from exc
+    return parse_manifest_text(text, host, home, str(config_path))
 
 
 # ---------------------------------------------------------------------------
@@ -379,13 +393,13 @@ def path_covered_by_manifest(path: str, declared_roots: set[str]) -> bool:
 
 def is_noisy_untracked(path: str, home: str) -> bool:
     norm = path.rstrip("/") or "/"
-    if os.path.basename(norm) in NOISY_CHROMIUM_LEAVES:
-        return True
     for prefix in NOISY_ABS_PREFIXES:
         if norm == prefix or norm.startswith(prefix + "/"):
             return True
     if norm.startswith(home + "/"):
         rel = norm[len(home) + 1 :]
+        if rel.startswith("Library/Application Support/") and os.path.basename(norm) in NOISY_CHROMIUM_LEAVES:
+            return True
         for prefix in NOISY_HOME_PREFIXES:
             if prefix == "Library/Application Support/iStat Menus":
                 if rel.startswith(prefix):
@@ -572,6 +586,12 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         return 1
 
     _, norm_skips, volume_uuids, plist_readable = read_tm_plist()
+    if not plist_readable:
+        print(
+            f"warning: could not read {os.environ.get('TM_PREFS_PLIST', DEFAULT_PLIST)}; "
+            "fixed-path and volume rules cannot be verified from SkipPaths/ExcludedVolumeUUIDs.",
+            file=sys.stderr,
+        )
 
     missing_sticky: list[str] = []
     missing_fixed: list[str] = []
@@ -807,7 +827,10 @@ def cmd_audit(entries: list[Entry], args: argparse.Namespace) -> int:
                 f"delta={format_bytes(r['delta_p']):>9} ({r['delta_n']:>3} files, {pct:4.1f}%)"
             )
 
-    print(f"\nLargest byte jumps between CopyProgress ticks (>= {args.min_mb:g} MB):")
+    print(
+        f"\nLargest byte jumps between CopyProgress ticks (>= {args.min_mb:g} MB; "
+        "path is file in progress at tick end, not necessarily the jump cause):"
+    )
     if not result["jumps"]:
         print("  (none)")
     else:
@@ -848,12 +871,22 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
                 print(f"  {'ABSENT':>10}  {disp}")
                 continue
             proc = subprocess.run(["du", "-sk", *existing], text=True, capture_output=True)
-            if proc.returncode != 0:
+            kb = 0
+            parsed_lines = 0
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if parts and parts[0].isdigit():
+                    kb += int(parts[0])
+                    parsed_lines += 1
+            if proc.returncode != 0 and parsed_lines == 0:
                 print(f"  {'ERR':>10}  {disp}  ({proc.stderr.strip()})")
                 continue
-            kb = sum(int(line.split()[0]) for line in proc.stdout.splitlines() if line.strip())
             cat_kb += kb
-            print(f"  {format_bytes(kb * 1024):>10}  {disp}")
+            if proc.returncode != 0:
+                err_summary = next((ln.strip() for ln in proc.stderr.splitlines() if ln.strip()), "du exited non-zero")
+                print(f"  {format_bytes(kb * 1024):>10}  {disp}  (partial: {err_summary})")
+            else:
+                print(f"  {format_bytes(kb * 1024):>10}  {disp}")
         grand_kb += cat_kb
         print(f"  {'subtotal':>10}: {format_bytes(cat_kb * 1024)}\n")
 
@@ -862,8 +895,24 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
 
 
 def _toml_quote(s: str) -> str:
-    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return f'"{escaped}"'
+    escapes = {
+        "\\": "\\\\",
+        '"': '\\"',
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\f": "\\f",
+        "\r": "\\r",
+    }
+    out: list[str] = []
+    for ch in s:
+        if ch in escapes:
+            out.append(escapes[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def resolve_editable_manifest(explicit_config: str | None) -> Path:
@@ -887,9 +936,21 @@ def cmd_add(args: argparse.Namespace) -> int:
     home = home_dir()
 
     if args.host_section:
-        section = f"hosts.{args.host_section.lower()}"
+        host_section = args.host_section.strip().lower()
+        if not SECTION_NAME_RE.fullmatch(host_section):
+            raise ManifestError(
+                f"invalid --host-section {args.host_section!r}: must match {SECTION_NAME_RE.pattern}"
+            )
+        section = f"hosts.{host_section}"
     else:
-        section = args.category
+        category = args.category.strip()
+        if category == "hosts":
+            raise ManifestError("category cannot be 'hosts'; use --host-section instead")
+        if not SECTION_NAME_RE.fullmatch(category):
+            raise ManifestError(
+                f"invalid --category {args.category!r}: must match {SECTION_NAME_RE.pattern}"
+            )
+        section = category
 
     # Validate candidate entry and duplicate check against existing manifest first.
     new_raw: dict[str, object] = {
@@ -905,10 +966,11 @@ def cmd_add(args: argparse.Namespace) -> int:
         new_raw["wal"] = True
 
     candidate = _validate_entry(section, args.mode, 0, new_raw, home)
+    written_path = contract_home(candidate.path, home)
 
     existing_text = manifest_path.read_text(encoding="utf-8") if manifest_path.is_file() else ""
     if existing_text:
-        existing_entries = load_manifest(manifest_path, host, home)
+        existing_entries = parse_manifest_text(existing_text, host, home, str(manifest_path))
         existing_keys = {(e.mode, t) for e in existing_entries for t in e.target_paths()}
         for target in candidate.target_paths():
             if (candidate.mode, target) in existing_keys:
@@ -916,7 +978,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
     block_lines = [
         f"[[{section}.{args.mode}]]",
-        f"path = {_toml_quote(candidate.raw_path)}",
+        f"path = {_toml_quote(written_path)}",
     ]
     if candidate.wal:
         block_lines.append("wal = true")
@@ -933,11 +995,24 @@ def cmd_add(args: argparse.Namespace) -> int:
         sep = "\n\n"
     updated = existing_text + sep + "\n".join(block_lines) + "\n"
 
+    # Validate the entire candidate manifest in memory before modifying disk.
+    parse_manifest_text(updated, host, home, str(manifest_path))
+
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(updated, encoding="utf-8")
-    # Re-validate full manifest after appending.
-    load_manifest(manifest_path, host, home)
-    print(f"Added [{section}.{args.mode}] {candidate.raw_path} to {manifest_path}")
+    target_mode = manifest_path.stat().st_mode & 0o777 if manifest_path.is_file() else 0o644
+    fd, tmp_name = tempfile.mkstemp(prefix=".exclusions.", suffix=".tmp", dir=str(manifest_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(updated)
+        os.chmod(tmp_name, target_mode)
+        os.replace(tmp_name, manifest_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    print(f"Added [{section}.{args.mode}] {written_path} to {manifest_path}")
     return 0
 
 

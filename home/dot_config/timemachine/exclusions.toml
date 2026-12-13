@@ -27,8 +27,20 @@ backup = "reproducible"
 added = "2026-12-13"
 
 [[caches.sticky]]
-path = "~/.cargo"
-reason = "Cargo registry/git caches and reproducible toolchain binaries"
+path = "~/.cargo/registry"
+reason = "Cargo crate registry index and downloaded source cache"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.cargo/git"
+reason = "Cargo git dependency checkouts and bare repos"
+backup = "reproducible"
+added = "2026-12-13"
+
+[[caches.sticky]]
+path = "~/.cargo/advisory-dbs"
+reason = "Reproducible RustSec advisory database clones (cargo-audit/deny)"
 backup = "reproducible"
 added = "2026-12-13"
 
@@ -62,6 +74,12 @@ reason = "iOS/watchOS simulator device images and runtime state"
 backup = "reproducible"
 added = "2026-12-13"
 
+[[caches.sticky]]
+path = "~/Library/Application Support/discord/Cache"
+reason = "Discord Electron HTTP cache"
+backup = "reproducible"
+added = "2026-12-13"
+
 [[caches.fixed]]
 path = "/Library/Application Support/Logi/LogiOptionsPlus/depots"
 reason = "Logi Options+ updater repeatedly re-extracts ~1 GB depot payloads"
@@ -76,7 +94,7 @@ notes = "Fixed-path rule required because Logi Options+ replaces the depot direc
 [[agents.sticky]]
 path = "~/.t3/worktrees"
 reason = "Ephemeral Git worktrees managed by T3 Code"
-backup = "git remote"
+backup = "git remote (committed work only; uncommitted edits not backed up)"
 added = "2026-12-13"
 
 [[agents.sticky]]
@@ -121,6 +139,13 @@ reason = "Ephemeral Codex runtime node_modules generations"
 backup = "reproducible"
 added = "2026-12-13"
 
+[[agents.fixed]]
+path = "~/.codex/logs_2.sqlite"
+wal = true
+reason = "Ephemeral Codex runtime log SQLite database"
+backup = "ephemeral"
+added = "2026-12-13"
+
 # ---------------------------------------------------------------------------
 # Live monolithic SQLite databases (fixed-path + -wal/-shm)
 # ---------------------------------------------------------------------------
@@ -132,13 +157,6 @@ reason = "Live multi-GB T3 Code SQLite DB allocates full new sparsebundle blocks
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
 added = "2026-12-13"
 notes = "Fixed-path (-p) required so exclusions survive WAL/SHM recreation and VACUUM."
-
-[[live_databases.fixed]]
-path = "~/.t3/userdata/state.sqlite"
-wal = true
-reason = "Legacy 4.4 GB T3 Code v1 SQLite database superseded by statev2.sqlite"
-backup = "frozen legacy DB retained in prior Time Machine snapshots"
-added = "2026-12-13"
 
 [[live_databases.fixed]]
 path = "~/.codex/thread_history_1.sqlite"
@@ -174,4 +192,17 @@ added = "2026-12-13"
 path = "~/.lmstudio/models"
 reason = "Large local LLM model weights managed by LM Studio"
 backup = "reproducible"
+added = "2026-12-13"
+
+[[hosts.hyperion.sticky]]
+path = "~/Music/ritornel-library"
+reason = "Large local Ritornel music library media copies"
+backup = "external media / source archives"
+added = "2026-12-13"
+
+[[hosts.hyperion.fixed]]
+path = "~/Library/Application Support/Ritornel/library.db"
+wal = true
+reason = "Live ~700 MB Ritornel WAL SQLite database re-copied in full every hourly backup"
+backup = "Ritornel dated backups in ~/Backups/Ritornel/"
 added = "2026-12-13"

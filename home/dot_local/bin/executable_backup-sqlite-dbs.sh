@@ -69,22 +69,75 @@ fi
 mkdir -p "$backup_dir"
 chmod 0700 "$backup_dir"
 
-# Keep temporary uncompressed snapshots on the same filesystem as $backup_dir
-# (so the final rename is atomic) while excluding the temp directory itself from
-# Time Machine so multi-GB uncompressed snapshots are never captured if backupd
-# runs concurrently. Moving the final .zst out of $tmp_dir into $backup_dir
-# leaves the archive [Included] in Time Machine.
-tmp_dir="$(mktemp -d "$backup_dir/.tmp.XXXXXX")"
+# Acquire a single-instance lock so overlapping runs cannot collide or delete
+# each other's staging directories, then sweep any stale `.tmp.*` dirs left
+# behind if an earlier run was SIGKILL'd during launchd teardown or logout.
+lock_dir="$backup_dir/.lock"
+lock_acquired=0
+tmp_dir=""
 
 cleanup() {
   if [ -n "${tmp_dir:-}" ] && [ -d "$tmp_dir" ]; then
     rm -rf "$tmp_dir"
+  fi
+  if [ "${lock_acquired:-0}" -eq 1 ] && [ -d "${lock_dir:-}" ]; then
+    rm -rf "$lock_dir"
   fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+acquire_lock() {
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" > "$lock_dir/pid"
+    lock_acquired=1
+    return 0
+  fi
+
+  # Brief grace period if the lock holder just created $lock_dir and is writing pid.
+  if [ ! -f "$lock_dir/pid" ]; then
+    sleep 0.1
+  fi
+  local holder_pid=""
+  if [ -f "$lock_dir/pid" ]; then
+    holder_pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+  fi
+  if [[ "$holder_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$holder_pid" 2>/dev/null; then
+    log_err "another backup-sqlite-dbs instance is already running (pid $holder_pid); aborting."
+    return 1
+  fi
+
+  log_info "removing stale lock directory $lock_dir (pid '${holder_pid:-unknown}' not running)"
+  rm -rf "$lock_dir"
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" > "$lock_dir/pid"
+    lock_acquired=1
+    return 0
+  fi
+  log_err "failed to acquire lock directory $lock_dir; another instance may have started."
+  return 1
+}
+
+if ! acquire_lock; then
+  exit 1
+fi
+
+shopt -s nullglob
+stale_tmps=( "$backup_dir"/.tmp.* )
+shopt -u nullglob
+if [ "${#stale_tmps[@]}" -gt 0 ]; then
+  log_info "cleaning up ${#stale_tmps[@]} stale staging dir(s) in $backup_dir"
+  rm -rf "${stale_tmps[@]}"
+fi
+
+# Keep temporary uncompressed snapshots on the same filesystem as $backup_dir
+# (so the final rename is atomic) while excluding the temp directory itself from
+# Time Machine so multi-GB uncompressed snapshots are never captured if backupd
+# runs concurrently. Moving the final .zst out of $tmp_dir into $backup_dir
+# leaves the archive [Included] in Time Machine.
+tmp_dir="$(mktemp -d "$backup_dir/.tmp.XXXXXX")"
 
 chmod 0700 "$tmp_dir"
 
@@ -174,8 +227,14 @@ backup_db() {
 
   # Use URI mode=rw (no O_CREAT so a disappearing source never creates an empty
   # DB, while still supporting closed WAL-mode DBs), -batch -init /dev/null to
-  # ignore ~/.sqliterc quietly even under a TTY, and a clean relative backup target.
-  if ! (cd "$tmp_dir" && sqlite3 -batch -init /dev/null -bail "$src_uri" ".timeout $timeout_ms" ".backup 'snapshot.sqlite'" </dev/null); then
+  # ignore ~/.sqliterc quietly even under a TTY, and a pinned read transaction
+  # (`BEGIN; SELECT ...`) so concurrent WAL writers cannot restart `.backup`
+  # between 100-page steps and livelock multi-GB backups.
+  if ! (cd "$tmp_dir" && sqlite3 -batch -init /dev/null -bail "$src_uri" \
+    ".timeout $timeout_ms" \
+    "BEGIN; SELECT count(*) FROM sqlite_master;" \
+    ".backup 'snapshot.sqlite'" \
+    "COMMIT;" </dev/null >/dev/null); then
     rm -f "$snap" "$snap-wal" "$snap-shm" "$staged"
     log_err "$name: sqlite3 backup failed for $src"
     return 1

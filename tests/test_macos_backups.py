@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import unittest
 
@@ -56,6 +58,8 @@ class ManifestSchemaTests(unittest.TestCase):
             "/Volumes/RustBuildCache",
             "/private/var/lib/linux-builder/nixos.qcow2",
             "~/.lmstudio/models",
+            "~/Music/ritornel-library",
+            "~/Library/Application Support/Ritornel/library.db",
         ):
             self.assertIn(host_only, hyperion_paths)
             self.assertNotIn(host_only, other_paths)
@@ -64,12 +68,15 @@ class ManifestSchemaTests(unittest.TestCase):
         for shared in (
             "~/.cache",
             "~/Library/pnpm",
-            "~/.cargo",
+            "~/.cargo/registry",
+            "~/.cargo/git",
+            "~/.cargo/advisory-dbs",
             "~/.rustup",
             "~/.npm",
             "~/.bun",
             "~/Library/Developer/Xcode/DerivedData",
             "~/Library/Developer/CoreSimulator",
+            "~/Library/Application Support/discord/Cache",
             "/Library/Application Support/Logi/LogiOptionsPlus/depots",
             "~/.t3/worktrees",
             "~/.t3/caches",
@@ -79,15 +86,23 @@ class ManifestSchemaTests(unittest.TestCase):
             "~/Library/Application Support/t3code-v2/Cache",
             "~/Library/Application Support/t3code-v2/Code Cache",
             "~/Library/Application Support/Codex/artifact-sessions/runtime-generations",
+            "~/.codex/logs_2.sqlite",
             "~/.t3/userdata/statev2.sqlite",
-            "~/.t3/userdata/state.sqlite",
             "~/.codex/thread_history_1.sqlite",
             "~/.local/share/opencode/opencode.db",
         ):
             self.assertIn(shared, other_paths)
 
-        # User state and daily backup target are never excluded wholesale.
-        for protected in ("~/.t3", "~/.t3/userdata", "~/Backups", "~/Backups/sqlite-daily"):
+        # User state, Cargo config/credentials, legacy frozen state.sqlite, and daily
+        # backup target are never excluded wholesale.
+        for protected in (
+            "~/.cargo",
+            "~/.t3",
+            "~/.t3/userdata",
+            "~/.t3/userdata/state.sqlite",
+            "~/Backups",
+            "~/Backups/sqlite-daily",
+        ):
             self.assertNotIn(protected, hyperion_paths)
 
     def test_wal_expansion_and_backed_up_db_alignment(self):
@@ -95,6 +110,7 @@ class ManifestSchemaTests(unittest.TestCase):
         live_dbs = {e.raw_path: e for e in entries if e.category == "live_databases"}
         script_text = BACKUP_SCRIPT.read_text(encoding="utf-8")
 
+        self.assertEqual(set(live_dbs), set(BACKED_UP_DBS.values()))
         for name, raw_path in BACKED_UP_DBS.items():
             rel = raw_path[2:]
             self.assertIn(f'"{name}:{rel}"', script_text)
@@ -299,6 +315,8 @@ class TmExclusionsCliTests(unittest.TestCase):
                 str(vol / "mbx"),  # descendant of declared volume -> covered, not untracked
                 str(self.home / "Library/HTTPStorages/com.apple.Spotlight"),  # noisy -> hidden by default
                 str(self.home / "Library/Application Support/Codex/OptGuidePredictionModels/1"),  # noisy
+                str(self.home / "Library/Application Support/Chromium/Default/History"),  # noisy leaf under App Support
+                str(self.home / "Documents/History"),  # user dir named History must NOT be hidden
                 str(self.home / "Music/ritornel-library"),  # notable untracked user exclusion
             ],
         )
@@ -311,11 +329,13 @@ class TmExclusionsCliTests(unittest.TestCase):
         self.assertIn("MISSING fixed+wal ~/.t3/userdata/statev2.sqlite", st.stdout)
         self.assertIn("MISSING volume", st.stdout)
         self.assertIn("UNTRACKED fixed     /Library/UnexpectedFixed", st.stdout)
+        self.assertIn("UNTRACKED sticky    ~/Documents/History", st.stdout)
         self.assertIn("UNTRACKED sticky    ~/Music/ritornel-library", st.stdout)
         self.assertNotIn("HTTPStorages", st.stdout)
         self.assertNotIn("OptGuide", st.stdout)
+        self.assertNotIn("Chromium/Default/History", st.stdout)
         self.assertNotIn("RustBuildCache/mbx", st.stdout)
-        self.assertIn("2 OS/app-managed sticky exclusions hidden", st.stdout)
+        self.assertIn("3 OS/app-managed sticky exclusions hidden", st.stdout)
 
         # --all-untracked reveals the filtered OS/app paths.
         st_all = self.run_cli("status", "--all-untracked", env=env)
@@ -428,6 +448,74 @@ class TmExclusionsCliTests(unittest.TestCase):
         )
         self.assertEqual(dup.returncode, 2)
         self.assertIn("already exists", dup.stderr)
+
+    def test_add_validates_in_memory_contracts_home_and_escapes_control_chars(self):
+        env, _, _, _ = self.make_stubs()
+        before = self.manifest.read_text(encoding="utf-8")
+
+        # Cross-host duplicate, bad category names, and bad host names must all fail
+        # without modifying the manifest on disk.
+        bad_invocations = [
+            (["add", "/opt/other-only", "--category", "caches", "--mode", "fixed", "--reason", "cross-host dup"], "duplicate fixed exclusion"),
+            (["add", "~/foo", "--category", "hosts", "--mode", "sticky", "--reason", "reserved"], "cannot be 'hosts'"),
+            (["add", "~/foo", "--category", "my cat", "--mode", "sticky", "--reason", "space"], "invalid --category"),
+            (["add", "~/foo", "--category", "a.b", "--mode", "sticky", "--reason", "dot"], "invalid --category"),
+            (["add", "~/foo", "--host-section", "bad host", "--mode", "sticky", "--reason", "space"], "invalid --host-section"),
+        ]
+        for cli_args, expected_err in bad_invocations:
+            with self.subTest(cli_args=cli_args):
+                res = self.run_cli("--config", str(self.manifest), *cli_args, env=env)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(expected_err, res.stderr)
+                self.assertEqual(self.manifest.read_text(encoding="utf-8"), before)
+
+        # Shell-expanded $HOME path is contracted to ~/ and control chars are TOML-escaped.
+        expanded_path = str(self.home / "Library/Caches/Example")
+        res_ok = self.run_cli(
+            "--config",
+            str(self.manifest),
+            "add",
+            expanded_path,
+            "--category",
+            "caches",
+            "--mode",
+            "sticky",
+            "--reason",
+            "Contains\ttab\rand\x07bell",
+            env=env,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        after = self.manifest.read_text(encoding="utf-8")
+        self.assertIn('path = "~/Library/Caches/Example"', after)
+        self.assertNotIn(str(self.home), after)
+        entries = TM.load_manifest(self.manifest, host="hyperion", home=str(self.home))
+        added_entry = next(e for e in entries if e.raw_path == "~/Library/Caches/Example")
+        self.assertEqual(added_entry.reason, "Contains\ttab\rand\x07bell")
+
+    def test_sizes_partial_du_and_apply_unreadable_plist_warning(self):
+        env, _, _, plist_file = self.make_stubs()
+        cache = self.home / ".cache"
+        cache.mkdir()
+        stub_bin = Path(env["PATH"].split(":")[0])
+        (stub_bin / "du").write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "print(f'1024\\t{sys.argv[2]}')\n"
+            "print('du: permission denied on subdir', file=sys.stderr)\n"
+            "raise SystemExit(1)\n",
+            encoding="utf-8",
+        )
+        (stub_bin / "du").chmod(0o755)
+        sz = self.run_cli("sizes", env=env)
+        self.assertEqual(sz.returncode, 0, sz.stderr)
+        self.assertIn("1.0 MB  ~/.cache  (partial: du: permission denied on subdir)", sz.stdout)
+        self.assertNotIn("ERR", sz.stdout)
+
+        # Unreadable plist warns in apply just like status.
+        plist_file.unlink()
+        ap = self.run_cli("apply", "--dry-run", env=env)
+        self.assertEqual(ap.returncode, 0, ap.stderr)
+        self.assertIn("could not read", ap.stderr)
 
 
 @unittest.skipIf(os.name == "nt", "macOS backup scripts require POSIX bash")
@@ -611,6 +699,98 @@ class BackupSqliteDbsTests(unittest.TestCase):
         self.assertIn("failed to exclude staging directory", res2.stderr)
         self.assertEqual([p for p in self.backup_dir.iterdir() if p.name.startswith(".tmp.")], [])
 
+    def test_concurrent_wal_writer_does_not_livelock_backup(self):
+        if not (shutil.which("sqlite3") and shutil.which("zstd")):
+            self.skipTest("sqlite3 and zstd CLIs are required")
+
+        db_path = self.home / ".t3/userdata/statev2.sqlite"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(db_path))
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, pad BLOB)")
+        # ~20 MB DB so .backup crosses many 100-page steps.
+        blob = b"a" * 4000
+        con.executemany("INSERT INTO items (pad) VALUES (?)", [(blob,) for _ in range(5000)])
+        con.commit()
+        con.close()
+
+        stop = threading.Event()
+        writer_errors = []
+
+        def writer():
+            w = sqlite3.connect(str(db_path), timeout=30.0)
+            try:
+                while not stop.is_set():
+                    w.execute("INSERT INTO items (pad) VALUES (?)", (b"w" * 200,))
+                    w.commit()
+                    time.sleep(0.002)
+            except Exception as exc:
+                writer_errors.append(exc)
+            finally:
+                w.close()
+
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        try:
+            time.sleep(0.03)
+            env = {
+                "HOME": str(self.home),
+                "PATH": os.environ["PATH"],
+                "SQLITE_BACKUP_HOME": str(self.home),
+                "SQLITE_BACKUP_DIR": str(self.backup_dir),
+                "SQLITE_BACKUP_DATE": "2026-12-12",
+                "SQLITE_BACKUP_TIMEOUT_MS": "5000",
+            }
+            res = subprocess.run(
+                [BASH, str(BACKUP_SCRIPT)],
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+        self.assertEqual(writer_errors, [])
+        archive = self.backup_dir / "t3-statev2-2026-12-12.sqlite.zst"
+        self.assertTrue(archive.is_file())
+        restored = self.base / "concurrent.restored.sqlite"
+        dec = subprocess.run(["zstd", "-d", "-f", "-q", str(archive), "-o", str(restored)], text=True, capture_output=True)
+        self.assertEqual(dec.returncode, 0, dec.stderr)
+        rcon = sqlite3.connect(str(restored))
+        try:
+            self.assertEqual(rcon.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertGreaterEqual(rcon.execute("SELECT COUNT(*) FROM items").fetchone()[0], 5000)
+        finally:
+            rcon.close()
+
+    def test_lock_blocks_overlap_and_sweeps_stale_lock_and_tmp_dirs(self):
+        if not (shutil.which("sqlite3") and shutil.which("zstd")):
+            self.skipTest("sqlite3 and zstd CLIs are required")
+
+        self.backup_dir.mkdir(parents=True)
+        stale_tmp = self.backup_dir / ".tmp.orphaned"
+        stale_tmp.mkdir()
+        (stale_tmp / "leftover.sqlite").write_bytes(b"junk")
+
+        # Active lock (current test process PID) must abort without removing .tmp dirs.
+        lock_dir = self.backup_dir / ".lock"
+        lock_dir.mkdir()
+        (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        res_locked = self.run_backup(stub_tmutil=True)
+        self.assertNotEqual(res_locked.returncode, 0)
+        self.assertIn("already running", res_locked.stderr)
+        self.assertTrue(stale_tmp.is_dir())
+
+        # Stale lock (non-existent PID) is reclaimed and stale .tmp.* dirs are swept.
+        (lock_dir / "pid").write_text("99999999\n", encoding="utf-8")
+        res_reclaimed = self.run_backup(stub_tmutil=True)
+        self.assertEqual(res_reclaimed.returncode, 0, res_reclaimed.stderr)
+        self.assertFalse(stale_tmp.exists())
+        self.assertFalse(lock_dir.exists())
+
 
 @unittest.skipIf(os.name == "nt", "macOS bootstrap scripts require POSIX bash")
 class BootstrapHooksTests(unittest.TestCase):
@@ -753,6 +933,23 @@ class BootstrapHooksTests(unittest.TestCase):
         self.assertEqual(r10.returncode, 0, r10.stderr)
         self.assertIn("excluded (sticky):", r10.stdout)
         self.assertIn("sudo tmutil addexclusion -p", r10.stderr)
+
+        # Hook 10 warns cleanly without invoking tmutil when Python 3.11+ is unavailable.
+        old_py_bin = self.base / "old-py-bin"
+        old_py_bin.mkdir()
+        (old_py_bin / "python3").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (old_py_bin / "python3").chmod(0o755)
+        tm_calls.write_text("", encoding="utf-8")
+        r10_nopy = subprocess.run(
+            [BASH],
+            input=rendered_10,
+            text=True,
+            capture_output=True,
+            env=dict(env10, PATH=str(old_py_bin), TM_EXCLUSIONS_EXTRA_PATH=""),
+        )
+        self.assertEqual(r10_nopy.returncode, 0)
+        self.assertIn("requires Python 3.11+", r10_nopy.stderr)
+        self.assertEqual(tm_calls.read_text(encoding="utf-8"), "")
 
         # Alternate destination guard skips both hooks cleanly without invoking launchctl or tmutil.
         other_home = self.base / "real-home"

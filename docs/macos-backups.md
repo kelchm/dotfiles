@@ -35,14 +35,6 @@ Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and
    tmutil isexcluded ~/Backups/sqlite-daily/ ~/Backups/sqlite-daily/*.sqlite.zst
    ```
 
-   Legacy `~/.t3/userdata/state.sqlite` is excluded from hourly Time Machine and not backed up daily (it is frozen since 2026-10-02 and retained in prior Time Machine snapshots). If you want an extra one-time compressed archive before excluding it:
-
-   ```bash
-   (umask 077 && tmp="$(mktemp -d "${TMPDIR:-/tmp}/t3-legacy.XXXXXX")" && trap 'rm -rf "$tmp"' EXIT &&
-     sqlite3 -batch -init /dev/null -bail "file:$HOME/.t3/userdata/state.sqlite?mode=rw" ".timeout 30000" ".backup '$tmp/state.sqlite'" &&
-     zstd -T0 -3 -f "$tmp/state.sqlite" -o ~/Backups/sqlite-daily/t3-state-legacy.sqlite.zst)
-   ```
-
 3. Apply missing privileged (`fixed` and `volumes`) exclusions:
 
    ```bash
@@ -77,9 +69,9 @@ Because bootstrap step 10 uses `run_onchange_`, sticky exclusions are re-applied
 
 `io.kelch.sqlite-daily-backup` is a per-user `LaunchAgent` in `gui/<uid>`, so scheduled backups run while your macOS user session is logged in (waking from sleep coalesces a missed `03:30` run). At `03:30` daily, `~/.local/bin/backup-sqlite-dbs.sh`:
 
-1. Checks each configured database (`~/.t3/userdata/statev2.sqlite`, `~/.codex/thread_history_1.sqlite`, `~/.local/share/opencode/opencode.db`) and skips absent ones cleanly.
+1. Acquires a single-instance lock (`~/Backups/sqlite-daily/.lock`), sweeps any stale `.tmp.*` staging directories left behind by a prior killed run, checks each configured database (`~/.t3/userdata/statev2.sqlite`, `~/.codex/thread_history_1.sqlite`, `~/.local/share/opencode/opencode.db`), and skips absent ones cleanly.
 2. Creates a private (`0700`), Time-Machine-excluded staging directory on the same filesystem as `~/Backups/sqlite-daily/` (refusing to stage uncompressed snapshots on macOS if the staging exclusion cannot be confirmed).
-3. Takes an online, transactionally consistent snapshot with `sqlite3 -batch -init /dev/null -bail "file:<src>?mode=rw" ".timeout 30000" ".backup 'snapshot.sqlite'"`, rejecting zero-byte sources and verifying `PRAGMA quick_check;` returns `ok` with at least one user table before compressing or replacing prior archives.
+3. Pins a read snapshot (`BEGIN; SELECT count(*) FROM sqlite_master;`) so concurrent WAL writers cannot restart `.backup` between 100-page steps, takes an online consistent snapshot with `sqlite3 -batch -init /dev/null -bail "file:<src>?mode=rw" ".timeout 30000" "BEGIN; SELECT count(*) FROM sqlite_master;" ".backup 'snapshot.sqlite'" "COMMIT;"`, rejects zero-byte sources, and verifies `PRAGMA quick_check;` returns `ok` with at least one user table before compressing or replacing prior archives.
 4. Compresses the snapshot with `zstd -T0 -3`, deletes the uncompressed snapshot immediately, sets mode `0600`, and atomically renames the archive to:
    - `~/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst`
    - `~/Backups/sqlite-daily/codex-thread-history-1-YYYY-MM-DD.sqlite.zst`
@@ -92,7 +84,7 @@ Logs go to `~/Library/Logs/sqlite-daily-backup.log`. The LaunchAgent runs with `
 
 Before replacing a live SQLite database, **quit the owning application** and **remove any stale `-wal` and `-shm` sidecar files** so SQLite does not replay mismatched WAL pages over the restored snapshot. Stage the decompressed database in a private directory next to the target so permissions stay `0600`/`0700` and the final rename is atomic on the same filesystem.
 
-Example restoring T3 Code's `statev2.sqlite`:
+Example restoring T3 Code's `statev2.sqlite` (run in `bash`, not `fish`):
 
 ```bash
 # 1. Quit T3 Code completely and confirm no process holds the database open.
