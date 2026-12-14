@@ -18,129 +18,108 @@
 path = "~/.cache"
 reason = "XDG cache directory (macOS only auto-excludes ~/Library/Caches)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/pnpm"
 reason = "Global pnpm content store and dir-clone-cache (hundreds of thousands of files)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.cargo/registry"
 reason = "Cargo crate registry index and downloaded source cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.cargo/git"
 reason = "Cargo git dependency checkouts and bare repos"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.cargo/advisory-dbs"
 reason = "Reproducible RustSec advisory database clones (cargo-audit/deny)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.rustup"
 reason = "Rustup toolchains and downloaded component archives"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.npm"
 reason = "npm download cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.bun"
 reason = "Bun install cache and runtime artifacts"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.local/share/mise/installs"
 reason = "Installed mise toolchains and CLIs (16–24 GB; reproducible via mise install)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/.local/share/mise/http-tarballs"
 reason = "Downloaded mise archive tarball cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Developer/Xcode/DerivedData"
 reason = "Xcode incremental build intermediates and index data"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Developer/CoreSimulator"
 reason = "iOS/watchOS simulator device images and runtime state"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Spotify/PersistentCache"
 reason = "Spotify streaming audio cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Roon/Cache"
 reason = "Roon client image and session cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Claude/vm_bundles"
 reason = "Claude Desktop Linux VM bundles (10–18 GB; already sticky-excluded by Claude Desktop)"
 backup = "ephemeral (re-downloadable VM images; Cowork sessiondata.img not backed up)"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Claude/Cache"
 reason = "Electron Chromium HTTP cache for Claude Desktop"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Claude/Code Cache"
 reason = "Electron V8/WebAssembly compiled code cache for Claude Desktop"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Claude/claude-code-vm"
 reason = "Re-downloadable Claude Code VM runtime"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[caches.fixed]]
 path = "/Library/Application Support/Logi/LogiOptionsPlus/depots"
 reason = "Logi Options+ updater repeatedly re-extracts ~1 GB depot payloads"
 backup = "reproducible"
-added = "2026-12-13"
 notes = "Fixed-path rule required because Logi Options+ replaces the depot directory under /Library."
 
 [[caches.fixed]]
 path = "/Library/Application Support/Logi/LogiOptionsPlus/cache"
 reason = "Logi Options+ installer and download cache (~1–2 GB)"
 backup = "reproducible"
-added = "2026-12-13"
 notes = "Fixed-path rule required under /Library."
 
 [[caches.fixed]]
 path = "~/Library/Application Support/discord/Cache"
 reason = "Discord Electron HTTP cache (costs 6–10 min/hr in Time Machine)"
 backup = "reproducible"
-added = "2026-12-13"
 notes = "Fixed-path (-p) required because ~/Library/Application Support/discord has macOS App Data Protection (com.apple.macl), blocking non-FDA sticky xattr updates."
 
 # ---------------------------------------------------------------------------
@@ -151,74 +130,62 @@ notes = "Fixed-path (-p) required because ~/Library/Application Support/discord 
 path = "~/.t3/worktrees"
 reason = "Ephemeral Git worktrees managed by T3 Code"
 backup = "git remote (committed work only; uncommitted edits not backed up)"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/caches"
 reason = "T3 Code internal caches"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/scratch"
 reason = "Temporary agent scratch files"
 backup = "ephemeral"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/tools"
 reason = "Re-downloadable T3 Code tool binaries (chrome-headless-shell, cloudflared)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/userdata/speech/models"
 reason = "Re-downloadable Parakeet and Silero VAD GGUF speech models"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/userdata/logs"
 reason = "High-churn T3 Code runtime logs"
 backup = "ephemeral"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.t3/userdata/browser-artifacts"
 reason = "Recorded browser screenshots, traces, and temporary capture artifacts"
 backup = "ephemeral"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/Library/Application Support/t3code-v2/Cache"
 reason = "Electron Chromium HTTP cache for T3 Code"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/Library/Application Support/t3code-v2/Code Cache"
 reason = "Electron V8/WebAssembly compiled code cache for T3 Code"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/.codex/cache"
 reason = "Codex CLI cache"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.sticky]]
 path = "~/Library/Application Support/Codex/artifact-sessions/runtime-generations"
 reason = "Ephemeral Codex runtime node_modules generations"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[agents.fixed]]
 path = "~/.codex/logs_2.sqlite"
 wal = true
 reason = "Ephemeral Codex runtime log SQLite database"
 backup = "ephemeral"
-added = "2026-12-13"
 
 # ---------------------------------------------------------------------------
 # Live monolithic SQLite databases (fixed-path + -wal/-shm)
@@ -230,7 +197,6 @@ wal = true
 backup_prefix = "t3-statev2"
 reason = "Live multi-GB T3 Code SQLite DB allocates full new sparsebundle blocks every hourly backup"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
-added = "2026-12-13"
 notes = "Fixed-path (-p) required so exclusions survive WAL/SHM recreation and VACUUM."
 
 [[live_databases.fixed]]
@@ -239,7 +205,6 @@ wal = true
 backup_prefix = "codex-thread-history-1"
 reason = "Live multi-GB Codex history SQLite DB causes hourly full-file sparsebundle copies"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
-added = "2026-12-13"
 
 [[live_databases.fixed]]
 path = "~/.local/share/opencode/opencode.db"
@@ -247,7 +212,6 @@ wal = true
 backup_prefix = "opencode"
 reason = "Live OpenCode SQLite DB updated continuously across sessions"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
-added = "2026-12-13"
 
 # ---------------------------------------------------------------------------
 # Host-specific exclusions
@@ -257,65 +221,54 @@ added = "2026-12-13"
 path = "/Volumes/RustBuildCache"
 reason = "Dedicated APFS build-cache volume for mbx (isolated from Data snapshots)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.hyperion.fixed]]
 path = "/private/var/lib/linux-builder/nixos.qcow2"
 reason = "Mutable Nix Darwin linux-builder VM disk image (~27 GB)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.hyperion.fixed]]
 path = "~/.lmstudio/models"
 reason = "Large local LLM model weights managed by LM Studio"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.hyperion.sticky]]
 path = "~/Music/ritornel-library"
 reason = "Large local Ritornel music library media copies"
 backup = "external media / source archives"
-added = "2026-12-13"
 
 [[hosts.hyperion.fixed]]
 path = "~/Library/Application Support/Ritornel/library.db"
 wal = true
 reason = "Live ~700 MB Ritornel WAL SQLite database re-copied in full every hourly backup"
 backup = "Ritornel dated backups in ~/Backups/Ritornel/"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/.ollama/models"
 reason = "Large local Ollama LLM weights (~8.4 GB)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/Library/Application Support/Steam/steamapps"
 reason = "Re-downloadable Steam game installs (~13 GB; preserves Steam/userdata saves)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/Library/Application Support/Autodesk/webdeploy"
 reason = "Auto-updated Autodesk Fusion 360 binaries (~9.4 GB)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/.platformio/packages"
 reason = "Re-downloadable PlatformIO embedded SDKs and toolchains (~3.5 GB)"
 backup = "reproducible"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/Library/Application Support/BambuStudio/log"
 reason = "Rotating BambuStudio application logs (~2.0 GB)"
 backup = "ephemeral"
-added = "2026-12-13"
 
 [[hosts.persephone.sticky]]
 path = "~/Library/Application Support/Ritornel/cache"
 reason = "Re-downloadable Ritornel FLAC audio cache"
 backup = "reproducible"
-added = "2026-12-13"

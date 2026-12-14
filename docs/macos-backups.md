@@ -4,8 +4,8 @@ Hourly APFS Time Machine backups over SMB allocate fresh sparsebundle blocks for
 
 On macOS (`tools` module), this repo manages:
 
-1. **A declarative exclusion manifest** at `~/.config/timemachine/exclusions.toml` (`home/dot_config/timemachine/exclusions.toml`) with required `reason` metadata, optional `backup`/`added`/`notes` fields, `wal = true` sugar for SQLite databases, and per-host `[hosts.<lowercase-LocalHostName>]` sections.
-2. **A zero-dependency Python 3.11+ CLI** at `~/.local/bin/tm-exclusions` (`status`, `list`, `apply`, `audit`, `sizes`, `add`), reconciled non-interactively by bootstrap step 10.
+1. **A declarative exclusion manifest** at `~/.config/timemachine/exclusions.toml` (`home/dot_config/timemachine/exclusions.toml`) with required `reason` metadata, optional `backup`/`backup_prefix`/`notes` fields, `wal = true` sugar for SQLite databases, and per-host `[hosts.<lowercase-LocalHostName>]` sections.
+2. **A zero-dependency Python 3.11+ CLI** at `~/.local/bin/tm-exclusions` (`status`, `list`, `apply`, `audit`, `sizes`), reconciled non-interactively by bootstrap step 10.
 3. **A daily compressed SQLite backup LaunchAgent** (`~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`, loaded by bootstrap step 9) running `~/.local/bin/backup-sqlite-dbs.sh` at `03:30` local time.
 
 ## Manifest structure (`~/.config/timemachine/exclusions.toml`)
@@ -41,7 +41,7 @@ Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and
    tm-exclusions apply --sudo
    ```
 
-   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`. For live databases with `backup_prefix`, `apply --sudo` refuses to register `-p` rules until at least one daily archive exists in `~/Backups/sqlite-daily/` (pass `--force` to override).
+   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`. For live databases with `backup_prefix`, `apply` withholds `-p` rules (both when printing and when running `--sudo`) until at least one daily archive exists in `~/Backups/sqlite-daily/` (pass `--force` to override).
 
 4. Verify exclusions, daily SQLite backup freshness (<48 h), and LaunchAgent status:
 
@@ -53,14 +53,13 @@ Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and
 ## Everyday `tm-exclusions` commands
 
 ```bash
-tm-exclusions status                     # check declared exclusions + notable untracked ones
-tm-exclusions status --verbose           # include backup/added/notes metadata
-tm-exclusions status --all-untracked     # include OS/app-managed sticky xattrs too
+tm-exclusions status                     # check declared exclusions, untracked SkipPaths, & backup freshness
+tm-exclusions status --verbose           # include backup/notes metadata
+tm-exclusions status --all-untracked     # list untracked sticky xattrs too
 tm-exclusions list [--verbose]           # print manifest entries grouped by category
 tm-exclusions apply [--sudo] [--dry-run] # apply sticky rules; print or run sudo -p/-v rules
 tm-exclusions audit [--last 24h] [--min-mb 50]  # rank recent backupd byte jumps & large files
 tm-exclusions sizes                      # on-disk du -sh per category and entry
-tm-exclusions add ~/path --category caches --mode sticky --reason "Why this is excluded"
 ```
 
 Because bootstrap step 10 uses `run_onchange_`, sticky exclusions are re-applied automatically when `exclusions.toml` or `tm-exclusions` changes; if a cache directory is deleted and recreated later (for example `rm -rf ~/.cache`), rerun `tm-exclusions apply`.
@@ -70,7 +69,7 @@ Because bootstrap step 10 uses `run_onchange_`, sticky exclusions are re-applied
 `io.kelch.sqlite-daily-backup` is a per-user `LaunchAgent` in `gui/<uid>`, so scheduled backups run while your macOS user session is logged in (waking from sleep coalesces a missed `03:30` run). At `03:30` daily, `~/.local/bin/backup-sqlite-dbs.sh`:
 
 1. Acquires a single-instance lock (`~/Backups/sqlite-daily/.lock`), sweeps any stale `.tmp.*` staging directories left behind by a prior killed run, checks each configured database (`~/.t3/userdata/statev2.sqlite`, `~/.codex/thread_history_1.sqlite`, `~/.local/share/opencode/opencode.db`), and skips absent ones cleanly.
-2. Creates a private (`0700`), Time-Machine-excluded staging directory on the same filesystem as `~/Backups/sqlite-daily/` (refusing to stage uncompressed snapshots on macOS if the staging exclusion cannot be confirmed).
+2. Creates a private (`0700`) staging directory on the same filesystem as `~/Backups/sqlite-daily/` and marks it excluded from Time Machine on a best-effort basis (`tmutil addexclusion`, warning rather than aborting if `tmutil` fails so backups still complete).
 3. Pins a read snapshot (`BEGIN; SELECT count(*) FROM sqlite_master;`) so concurrent WAL writers cannot restart `.backup` between 100-page steps, takes an online consistent snapshot with `sqlite3 -batch -init /dev/null -bail "file:<src>?mode=rw" ".timeout 30000" "BEGIN; SELECT count(*) FROM sqlite_master;" ".backup 'snapshot.sqlite'" "COMMIT;"`, rejects zero-byte sources, and verifies `PRAGMA quick_check;` returns `ok` with at least one user table before compressing or replacing prior archives.
 4. Compresses the snapshot with `zstd -T0 -3`, deletes the uncompressed snapshot immediately, sets mode `0600`, and atomically renames the archive to:
    - `~/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst`
@@ -84,46 +83,21 @@ Logs go to `~/Library/Logs/sqlite-daily-backup.log`. The LaunchAgent runs with `
 
 Before replacing a live SQLite database, **quit the owning application** and **remove any stale `-wal` and `-shm` sidecar files** so SQLite does not replay mismatched WAL pages over the restored snapshot. Stage the decompressed database in a private directory next to the target so permissions stay `0600`/`0700` and the final rename is atomic on the same filesystem.
 
-Example restoring T3 Code's `statev2.sqlite` (run in `bash`, not `fish`):
+Example restoring T3 Code's `statev2.sqlite`:
 
 ```bash
 # 1. Quit T3 Code completely and confirm no process holds the database open.
 lsof ~/.t3/userdata/statev2.sqlite
 
-# 2. Decompress into a private same-filesystem staging dir and require integrity_check == ok.
-backup="$HOME/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst"
-(
-  set -euo pipefail
-  umask 077
-  stage="$(mktemp -d "$HOME/.t3/userdata/.restore.XXXXXX")"
-  trap 'rm -rf "$stage"' EXIT
+# 2. Decompress beside the target and verify integrity (expect "ok").
+zstd -d ~/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst -o ~/.t3/userdata/statev2.restore.sqlite
+chmod 0600 ~/.t3/userdata/statev2.restore.sqlite
+sqlite3 -batch -init /dev/null -bail ~/.t3/userdata/statev2.restore.sqlite 'PRAGMA integrity_check;'
 
-  zstd -d "$backup" -o "$stage/statev2.sqlite"
-  check="$(sqlite3 -batch -init /dev/null -bail "$stage/statev2.sqlite" 'PRAGMA integrity_check;')"
-  if [ "$check" != "ok" ]; then
-    echo "restore aborted: PRAGMA integrity_check failed: $check" >&2
-    exit 1
-  fi
-  chmod 0600 "$stage/statev2.sqlite"
-
-  # 3. Preserve the current database and sidecars before swapping in the verified snapshot.
-  prev="$(mktemp -d "$HOME/.t3/userdata/statev2.pre-restore.$(date +%Y%m%dT%H%M%S).XXXXXX")"
-  for f in "$HOME/.t3/userdata/statev2.sqlite" \
-           "$HOME/.t3/userdata/statev2.sqlite-wal" \
-           "$HOME/.t3/userdata/statev2.sqlite-shm"; do
-    [ -e "$f" ] && mv "$f" "$prev/"
-  done
-
-  # 4. Atomically move the verified snapshot into place (rolling back from $prev if mv fails).
-  if ! mv "$stage/statev2.sqlite" "$HOME/.t3/userdata/statev2.sqlite"; then
-    for f in "$prev"/*; do
-      [ -e "$f" ] && mv "$f" "$HOME/.t3/userdata/"
-    done
-    echo "restore failed; restored previous files from $prev" >&2
-    exit 1
-  fi
-  echo "Restored statev2.sqlite (previous copy saved in $prev)"
-)
+# 3. Move the current DB and any stale -wal/-shm sidecars aside, then swap in the verified copy.
+mkdir -p ~/.t3/userdata/statev2.pre-restore
+mv ~/.t3/userdata/statev2.sqlite* ~/.t3/userdata/statev2.pre-restore/
+mv ~/.t3/userdata/statev2.restore.sqlite ~/.t3/userdata/statev2.sqlite
 ```
 
-If the restore is interrupted after step 3, move the saved files back out of `statev2.pre-restore.*` into `~/.t3/userdata/` before restarting T3 Code. For Codex (`~/.codex/thread_history_1.sqlite`) or OpenCode (`~/.local/share/opencode/opencode.db`), follow the same sequence with the matching archive prefix (`codex-thread-history-1-*` or `opencode-*`) and target directory.
+For Codex (`~/.codex/thread_history_1.sqlite`) or OpenCode (`~/.local/share/opencode/opencode.db`), follow the same sequence with the matching archive prefix (`codex-thread-history-1-*` or `opencode-*`) and target directory.

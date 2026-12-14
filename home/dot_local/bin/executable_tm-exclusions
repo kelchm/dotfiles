@@ -2,7 +2,7 @@
 """Declarative macOS Time Machine exclusion manager and backupd auditor.
 
 Reads ~/.config/timemachine/exclusions.toml (stdlib tomllib, Python 3.11+).
-Subcommands: status, list, apply, audit, sizes, add.
+Subcommands: status, list, apply, audit, sizes.
 """
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass
-import datetime as dt
-import errno
 import math
 import os
 from pathlib import Path
@@ -22,7 +20,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 
 if sys.version_info < (3, 11):
@@ -34,69 +31,10 @@ if sys.version_info < (3, 11):
 import tomllib  # noqa: E402
 
 VALID_MODES = ("sticky", "fixed", "volumes")
-VALID_ENTRY_KEYS = frozenset({"path", "reason", "backup", "backup_prefix", "added", "notes", "wal"})
-SECTION_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+VALID_ENTRY_KEYS = frozenset({"path", "reason", "backup", "backup_prefix", "notes", "wal"})
+BACKUP_PREFIX_RE = re.compile(r"^[a-z0-9_-]+$")
 DAILY_BACKUP_MAX_AGE_HOURS = 48.0
 DEFAULT_PLIST = "/Library/Preferences/com.apple.TimeMachine.plist"
-
-# Noisy OS/app-managed sticky xattr prefixes suppressed by default in `status`.
-NOISY_HOME_PREFIXES = (
-    "Library/HTTPStorages",
-    "Library/Passes",
-    "Library/Suggestions",
-    "Library/Containers",
-    "Library/Group Containers",
-    "Library/ResponseKit",
-    "Library/WebKit",
-    "Library/HomeKit",
-    "Library/Finance",
-    "Library/Photos",
-    "Library/homeenergyd",
-    "Library/StatusKit",
-    "Library/Sharing",
-    "Library/PersonalizationPortrait",
-    "Library/Application Support/Animoji",
-    "Library/Application Support/Google/Chrome",
-    "Library/Application Support/Google/Chrome-headless",
-    "Library/Application Support/Codex/Default",
-    "Library/Application Support/Codex/codex-browser-app",
-    "Library/Application Support/iStat Menus",
-)
-NOISY_ABS_PREFIXES = (
-    "/Library/OSAnalytics",
-    "/Library/Trial",
-    "/Library/CoreAnalytics",
-    "/Library/Developer/CoreSimulator",
-)
-NOISY_CHROMIUM_LEAVES = frozenset({
-    "Favicons",
-    "Favicons-journal",
-    "History",
-    "History-journal",
-    "Safe Browsing",
-})
-NOISY_CODEX_SUBDIRS = (
-    "ActorSafetyLists",
-    "AmountExtractionHeuristicRegexes",
-    "CaptchaProviders",
-    "CertificateRevocation",
-    "Crowd Deny",
-    "FileTypePolicies",
-    "MEIPreload",
-    "OnDeviceHeadSuggestModel",
-    "OptGuide",
-    "OptimizationGuideModelsManifest",
-    "OptimizationHints",
-    "PKIMetadata",
-    "SSLErrorAssistant",
-    "Safe Browsing",
-    "SafetyTips",
-    "Subresource Filter",
-    "TrustTokenKeyCommitments",
-    "WasmTtsEngine",
-    "WidevineCdm",
-    "ZxcvbnData",
-)
 
 
 class ManifestError(ValueError):
@@ -112,7 +50,6 @@ class Entry:
     reason: str
     backup: str = ""
     backup_prefix: str = ""
-    added: str = ""
     notes: str = ""
     wal: bool = False
 
@@ -155,9 +92,6 @@ def default_config_path() -> Path:
 
 
 def detect_host() -> str:
-    env_host = os.environ.get("TM_EXCLUSIONS_HOST", "").strip()
-    if env_host:
-        return env_host.lower()
     if shutil.which("scutil"):
         proc = subprocess.run(
             ["scutil", "--get", "LocalHostName"],
@@ -196,9 +130,9 @@ def _validate_entry(category: str, mode: str, idx: int, raw: object, home: str) 
     if not isinstance(backup_prefix, str):
         raise ManifestError(f"{ctx}.backup_prefix must be a string")
     if backup_prefix:
-        if not SECTION_NAME_RE.fullmatch(backup_prefix):
+        if not BACKUP_PREFIX_RE.fullmatch(backup_prefix):
             raise ManifestError(
-                f"{ctx}.backup_prefix must match {SECTION_NAME_RE.pattern} (got {backup_prefix!r})"
+                f"{ctx}.backup_prefix must match {BACKUP_PREFIX_RE.pattern} (got {backup_prefix!r})"
             )
         if mode != "fixed":
             raise ManifestError(f"{ctx}.backup_prefix is only valid on fixed entries")
@@ -206,17 +140,6 @@ def _validate_entry(category: str, mode: str, idx: int, raw: object, home: str) 
     notes = raw.get("notes", "")
     if not isinstance(notes, str):
         raise ManifestError(f"{ctx}.notes must be a string")
-
-    added = raw.get("added", "")
-    if not isinstance(added, str):
-        raise ManifestError(f"{ctx}.added must be an ISO YYYY-MM-DD string")
-    if added:
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", added):
-            raise ManifestError(f"{ctx}.added must match YYYY-MM-DD (got {added!r})")
-        try:
-            dt.date.fromisoformat(added)
-        except ValueError as exc:
-            raise ManifestError(f"{ctx}.added is not a valid calendar date: {added!r}") from exc
 
     wal = raw.get("wal", False)
     if not isinstance(wal, bool):
@@ -232,7 +155,6 @@ def _validate_entry(category: str, mode: str, idx: int, raw: object, home: str) 
         reason=reason.strip(),
         backup=backup.strip(),
         backup_prefix=backup_prefix,
-        added=added,
         notes=notes.strip(),
         wal=wal,
     )
@@ -259,18 +181,15 @@ def _parse_category(category: str, table: object, home: str) -> list[Entry]:
     return entries
 
 
-def parse_manifest_text(
-    text: str,
-    host: str,
-    home: str | None = None,
-    source_label: str = "<manifest>",
-) -> list[Entry]:
-    """Parse and validate TOML manifest text, returning entries active for `host`."""
+def load_manifest(config_path: Path, host: str, home: str | None = None) -> list[Entry]:
+    """Read, parse, and validate exclusions.toml, returning entries active for `host`."""
     resolved_home = home or home_dir()
     try:
-        data = tomllib.loads(text)
+        data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ManifestError(f"cannot read manifest {config_path}: {exc}") from exc
     except tomllib.TOMLDecodeError as exc:
-        raise ManifestError(f"invalid TOML in {source_label}: {exc}") from exc
+        raise ManifestError(f"invalid TOML in {config_path}: {exc}") from exc
 
     shared_entries: list[Entry] = []
     host_entries_by_name: dict[str, list[Entry]] = {}
@@ -310,25 +229,9 @@ def parse_manifest_text(
     return shared_entries + host_entries_by_name.get(host.lower(), [])
 
 
-def load_manifest(config_path: Path, host: str, home: str | None = None) -> list[Entry]:
-    """Read, parse, and validate exclusions.toml, returning entries active for `host`."""
-    try:
-        text = config_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ManifestError(f"cannot read manifest {config_path}: {exc}") from exc
-    return parse_manifest_text(text, host, home, str(config_path))
-
-
 # ---------------------------------------------------------------------------
 # macOS inspection helpers
 # ---------------------------------------------------------------------------
-
-def safe_realpath(path: str) -> str:
-    try:
-        return os.path.realpath(path)
-    except OSError:
-        return path
-
 
 def path_probe(path: str) -> str:
     """Return 'exists', 'absent', or 'denied' without swallowing PermissionError."""
@@ -337,11 +240,7 @@ def path_probe(path: str) -> str:
         return "exists"
     except PermissionError:
         return "denied"
-    except FileNotFoundError:
-        return "absent"
-    except OSError as exc:
-        if exc.errno in (errno.EACCES, errno.EPERM):
-            return "denied"
+    except OSError:
         return "absent"
 
 
@@ -367,7 +266,7 @@ def read_tm_plist(plist_path: Path | None = None) -> tuple[list[str], set[str], 
     norm_skips: set[str] = set()
     for p in raw_skips:
         norm_skips.add(p)
-        norm_skips.add(safe_realpath(p))
+        norm_skips.add(os.path.realpath(p))
     uuid_list = data.get("ExcludedVolumeUUIDs")
     uuids = (
         {u.upper() for u in uuid_list if isinstance(u, str)}
@@ -438,41 +337,17 @@ def mdfind_sticky_exclusions() -> list[str]:
 
 def path_in_set(path: str, normalized_set: set[str]) -> bool:
     norm = path.rstrip("/") or "/"
-    return norm in normalized_set or safe_realpath(norm) in normalized_set
+    return norm in normalized_set or os.path.realpath(norm) in normalized_set
 
 
 def path_covered_by_manifest(path: str, declared_roots: set[str]) -> bool:
     """True if `path` equals or lies beneath any declared exclusion root."""
-    for candidate in (path.rstrip("/") or "/", safe_realpath(path)):
+    for candidate in (path.rstrip("/") or "/", os.path.realpath(path)):
         if candidate in declared_roots:
             return True
         for root in declared_roots:
             if root != "/" and candidate.startswith(root + "/"):
                 return True
-    return False
-
-
-def is_noisy_untracked(path: str, home: str) -> bool:
-    norm = path.rstrip("/") or "/"
-    for prefix in NOISY_ABS_PREFIXES:
-        if norm == prefix or norm.startswith(prefix + "/"):
-            return True
-    if norm.startswith(home + "/"):
-        rel = norm[len(home) + 1 :]
-        if rel.startswith("Library/Application Support/") and os.path.basename(norm) in NOISY_CHROMIUM_LEAVES:
-            return True
-        for prefix in NOISY_HOME_PREFIXES:
-            if prefix == "Library/Application Support/iStat Menus":
-                if rel.startswith(prefix):
-                    return True
-            elif rel == prefix or rel.startswith(prefix + "/"):
-                return True
-        codex_base = "Library/Application Support/Codex/"
-        if rel.startswith(codex_base):
-            rest = rel[len(codex_base) :]
-            for sub in NOISY_CODEX_SUBDIRS:
-                if rest == sub or rest.startswith(sub + "/") or (sub == "OptGuide" and rest.startswith(sub)):
-                    return True
     return False
 
 
@@ -532,11 +407,9 @@ def evaluate_entry(
 
 
 def format_bytes(num_bytes: float) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(num_bytes) < 1000.0 or unit == "TB":
-            if unit == "B":
-                return f"{int(num_bytes)} B"
-            return f"{num_bytes:.1f} {unit}"
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(num_bytes) < 1000.0:
+            return f"{int(num_bytes)} B" if unit == "B" else f"{num_bytes:.1f} {unit}"
         num_bytes /= 1000.0
     return f"{num_bytes:.1f} TB"
 
@@ -614,8 +487,6 @@ def cmd_list(entries: list[Entry], args: argparse.Namespace) -> int:
             if args.verbose:
                 if e.backup:
                     print(f"            backup: {e.backup}")
-                if e.added:
-                    print(f"            added:  {e.added}")
                 if e.notes:
                     print(f"            notes:  {e.notes}")
         print()
@@ -646,7 +517,7 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
         by_cat[e.category].append((e, status, missing))
         for t in e.target_paths():
             declared_roots.add(t.rstrip("/") or "/")
-            declared_roots.add(safe_realpath(t))
+            declared_roots.add(os.path.realpath(t))
 
     for cat, rows in by_cat.items():
         print(f"[{cat}]")
@@ -658,8 +529,6 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
                     print(f"                    missing: {', '.join(contract_home(p, home) for p in missing)}")
                 if e.backup:
                     print(f"                    backup:  {e.backup}")
-                if e.added:
-                    print(f"                    added:   {e.added}")
                 if e.notes:
                     print(f"                    notes:   {e.notes}")
         print()
@@ -668,26 +537,19 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
     untracked_fixed = [
         p for p in sorted(set(raw_skips)) if not path_covered_by_manifest(p, declared_roots)
     ]
-    raw_sticky = mdfind_sticky_exclusions()
-    untracked_sticky: list[str] = []
-    hidden_noise = 0
-    for p in raw_sticky:
-        if path_covered_by_manifest(p, declared_roots):
-            continue
-        if not args.all_untracked and is_noisy_untracked(p, home):
-            hidden_noise += 1
-            continue
-        untracked_sticky.append(p)
+    untracked_sticky = [
+        p for p in mdfind_sticky_exclusions() if not path_covered_by_manifest(p, declared_roots)
+    ]
 
-    untracked_total = len(untracked_fixed) + len(untracked_sticky)
-    if untracked_total > 0 or hidden_noise > 0:
+    if untracked_fixed or untracked_sticky:
         print("[untracked]")
         for p in untracked_fixed:
             print(f"  UNTRACKED fixed     {contract_home(p, home)}")
-        for p in untracked_sticky:
-            print(f"  UNTRACKED sticky    {contract_home(p, home)}")
-        if hidden_noise:
-            print(f"  ({hidden_noise} OS/app-managed sticky exclusions hidden; pass --all-untracked to show)")
+        if args.all_untracked:
+            for p in untracked_sticky:
+                print(f"  UNTRACKED sticky    {contract_home(p, home)}")
+        elif untracked_sticky:
+            print(f"  ({len(untracked_sticky)} untracked sticky exclusion(s); pass --all-untracked to show)")
         print()
 
     backup_issues = 0
@@ -702,9 +564,10 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
             print(f"  {bstatus:<7} {e.backup_prefix:<24} {contract_home(e.path, home)}  — {detail}")
         print()
 
+    untracked_shown = len(untracked_fixed) + (len(untracked_sticky) if args.all_untracked else 0)
     summary = (
         f"Summary: {counts['OK']} OK, {counts['MISSING']} MISSING, "
-        f"{counts['ABSENT']} ABSENT, {untracked_total} untracked"
+        f"{counts['ABSENT']} ABSENT, {untracked_shown} untracked"
     )
     if backed_entries:
         summary += f", {backup_issues} backup alert(s)"
@@ -739,12 +602,9 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         if e.mode == "sticky":
             missing_sticky.extend(missing)
         elif e.mode == "fixed":
-            if e.backup_prefix:
-                bstatus, _ = check_daily_backup(e, bdir)
-                if bstatus == "MISSING":
-                    blocked_fixed_entries.append(e)
-                    if args.sudo and not args.dry_run and not getattr(args, "force", False):
-                        continue
+            if e.backup_prefix and not args.force and check_daily_backup(e, bdir)[0] == "MISSING":
+                blocked_fixed_entries.append(e)
+                continue
             missing_fixed.extend(missing)
         elif e.mode == "volumes":
             missing_volumes.extend(missing)
@@ -752,20 +612,14 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
     rc = 0
     if blocked_fixed_entries:
         names = ", ".join(e.backup_prefix for e in blocked_fixed_entries)
-        if args.sudo and not args.dry_run and not getattr(args, "force", False):
-            print(
-                f"error: refusing to add fixed-path (-p) exclusions for {names} before a daily "
-                f"SQLite archive exists in {contract_home(str(bdir), home)}.\n"
-                "Run ~/.local/bin/backup-sqlite-dbs.sh first, or pass --force to exclude anyway.",
-                file=sys.stderr,
-            )
+        print(
+            f"warning: withholding fixed-path (-p) exclusions for {names} until a daily "
+            f"SQLite archive exists in {contract_home(str(bdir), home)}.\n"
+            "Run ~/.local/bin/backup-sqlite-dbs.sh first, or pass --force to exclude anyway.",
+            file=sys.stderr,
+        )
+        if args.sudo and not args.dry_run:
             rc = 1
-        else:
-            print(
-                f"warning: no daily SQLite archive yet for {names} in {contract_home(str(bdir), home)}; "
-                "run ~/.local/bin/backup-sqlite-dbs.sh before running `tm-exclusions apply --sudo`.",
-                file=sys.stderr,
-            )
 
     # 1. Apply unprivileged sticky exclusions automatically.
     for path in missing_sticky:
@@ -790,7 +644,7 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         priv_cmds.append(["tmutil", "addexclusion", "-v", vol])
 
     if not priv_cmds:
-        if not missing_sticky and not (blocked_fixed_entries and rc != 0):
+        if not missing_sticky and not blocked_fixed_entries:
             print("All active Time Machine exclusions are configured.")
         return rc
 
@@ -809,7 +663,7 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
             print(f"  {prefix}{rendered}", file=out)
         return rc
 
-    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    is_root = os.geteuid() == 0
     for cmd in priv_cmds:
         full_cmd = cmd if is_root else ["sudo", *cmd]
         proc = subprocess.run(full_cmd)
@@ -1018,17 +872,6 @@ def cmd_audit(entries: list[Entry], args: argparse.Namespace) -> int:
     return 0
 
 
-def _non_overlapping_roots(paths: list[str]) -> list[str]:
-    """Drop paths that are equal to or nested beneath another path in `paths`."""
-    resolved = sorted({safe_realpath(p).rstrip("/") or "/" for p in paths}, key=lambda p: (len(p), p))
-    roots: list[str] = []
-    for cand in resolved:
-        if any(r == "/" or cand == r or cand.startswith(r + "/") for r in roots):
-            continue
-        roots.append(cand)
-    return roots
-
-
 def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
     home = home_dir()
     by_cat: dict[str, list[Entry]] = defaultdict(list)
@@ -1036,7 +879,6 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
         by_cat[e.category].append(e)
 
     grand_kb = 0
-    all_existing: list[str] = []
     for cat, items in by_cat.items():
         print(f"[{cat}]")
         cat_kb = 0
@@ -1051,7 +893,6 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
                 else:
                     print(f"  {'ABSENT':>10}  {disp}")
                 continue
-            all_existing.extend(existing)
             proc = subprocess.run(["du", "-sk", *existing], text=True, capture_output=True)
             kb = 0
             parsed_lines = 0
@@ -1072,136 +913,7 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
         grand_kb += cat_kb
         print(f"  {'subtotal':>10}: {format_bytes(cat_kb * 1024)}\n")
 
-    deduped = _non_overlapping_roots(all_existing)
-    if len(deduped) < len(all_existing) and deduped:
-        proc = subprocess.run(["du", "-sk", *deduped], text=True, capture_output=True)
-        dedup_kb = sum(
-            int(line.split()[0])
-            for line in proc.stdout.splitlines()
-            if line.split() and line.split()[0].isdigit()
-        )
-        if dedup_kb > 0 or proc.returncode == 0:
-            grand_kb = dedup_kb
-
     print(f"Total on-disk size of declared exclusions: {format_bytes(grand_kb * 1024)}")
-    return 0
-
-
-def _toml_quote(s: str) -> str:
-    escapes = {
-        "\\": "\\\\",
-        '"': '\\"',
-        "\b": "\\b",
-        "\t": "\\t",
-        "\n": "\\n",
-        "\f": "\\f",
-        "\r": "\\r",
-    }
-    out: list[str] = []
-    for ch in s:
-        if ch in escapes:
-            out.append(escapes[ch])
-        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
-            out.append(f"\\u{ord(ch):04x}")
-        else:
-            out.append(ch)
-    return '"' + "".join(out) + '"'
-
-
-def resolve_editable_manifest(explicit_config: str | None) -> Path:
-    if explicit_config:
-        return Path(explicit_config)
-    target = default_config_path()
-    if shutil.which("chezmoi"):
-        proc = subprocess.run(
-            ["chezmoi", "source-path", str(target)],
-            text=True,
-            capture_output=True,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return Path(proc.stdout.strip())
-    return target
-
-
-def cmd_add(args: argparse.Namespace) -> int:
-    manifest_path = resolve_editable_manifest(args.config)
-    if manifest_path.is_symlink():
-        manifest_path = manifest_path.resolve()
-    host = args.host.lower() if args.host else detect_host()
-    home = home_dir()
-
-    if args.host_section:
-        host_section = args.host_section.strip().lower()
-        if not SECTION_NAME_RE.fullmatch(host_section):
-            raise ManifestError(
-                f"invalid --host-section {args.host_section!r}: must match {SECTION_NAME_RE.pattern}"
-            )
-        section = f"hosts.{host_section}"
-    else:
-        category = args.category.strip()
-        if category == "hosts":
-            raise ManifestError("category cannot be 'hosts'; use --host-section instead")
-        if not SECTION_NAME_RE.fullmatch(category):
-            raise ManifestError(
-                f"invalid --category {args.category!r}: must match {SECTION_NAME_RE.pattern}"
-            )
-        section = category
-
-    # Validate candidate entry and duplicate check against existing manifest first.
-    new_raw: dict[str, object] = {
-        "path": args.path,
-        "reason": args.reason,
-        "added": args.added or dt.date.today().isoformat(),
-    }
-    if args.backup:
-        new_raw["backup"] = args.backup
-    if args.notes:
-        new_raw["notes"] = args.notes
-    if args.wal:
-        new_raw["wal"] = True
-
-    candidate = _validate_entry(section, args.mode, 0, new_raw, home)
-    written_path = contract_home(candidate.path, home)
-
-    existing_text = manifest_path.read_text(encoding="utf-8") if manifest_path.is_file() else ""
-
-    block_lines = [
-        f"[[{section}.{args.mode}]]",
-        f"path = {_toml_quote(written_path)}",
-    ]
-    if candidate.wal:
-        block_lines.append("wal = true")
-    block_lines.append(f"reason = {_toml_quote(candidate.reason)}")
-    if candidate.backup:
-        block_lines.append(f"backup = {_toml_quote(candidate.backup)}")
-    if candidate.added:
-        block_lines.append(f"added = {_toml_quote(candidate.added)}")
-    if candidate.notes:
-        block_lines.append(f"notes = {_toml_quote(candidate.notes)}")
-
-    sep = "\n" if existing_text and not existing_text.endswith("\n\n") else ""
-    if existing_text and not existing_text.endswith("\n"):
-        sep = "\n\n"
-    updated = existing_text + sep + "\n".join(block_lines) + "\n"
-
-    # Validate the entire candidate manifest in memory before modifying disk.
-    parse_manifest_text(updated, host, home, str(manifest_path))
-
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    target_mode = manifest_path.stat().st_mode & 0o777 if manifest_path.is_file() else 0o644
-    fd, tmp_name = tempfile.mkstemp(prefix=".exclusions.", suffix=".tmp", dir=str(manifest_path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(updated)
-        os.chmod(tmp_name, target_mode)
-        os.replace(tmp_name, manifest_path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    print(f"Added [{section}.{args.mode}] {written_path} to {manifest_path}")
     return 0
 
 
@@ -1222,15 +934,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_status = sub.add_parser("status", help="Compare manifest against live Time Machine exclusions")
-    p_status.add_argument("-v", "--verbose", action="store_true", help="Show backup/added/notes metadata")
+    p_status.add_argument("-v", "--verbose", action="store_true", help="Show backup/notes metadata")
     p_status.add_argument(
         "--all-untracked",
         action="store_true",
-        help="Include OS/app-managed sticky xattrs in untracked output",
+        help="List untracked sticky xattr exclusions in addition to SkipPaths",
     )
 
     p_list = sub.add_parser("list", help="List declared exclusions grouped by category")
-    p_list.add_argument("-v", "--verbose", action="store_true", help="Show backup/added/notes metadata")
+    p_list.add_argument("-v", "--verbose", action="store_true", help="Show backup/notes metadata")
 
     p_apply = sub.add_parser("apply", help="Apply sticky exclusions and print/run sudo commands")
     p_apply.add_argument(
@@ -1241,7 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument(
         "--force",
         action="store_true",
-        help="Allow --sudo to add live_databases -p rules even before a daily SQLite archive exists",
+        help="Allow live_databases -p rules even before a daily SQLite archive exists",
     )
     p_apply.add_argument("--dry-run", action="store_true", help="Print actions without modifying anything")
 
@@ -1257,18 +969,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("sizes", help="Report on-disk size per category and exclusion")
 
-    p_add = sub.add_parser("add", help="Append a documented exclusion entry to the manifest")
-    p_add.add_argument("path", help="Absolute or ~/ path to exclude")
-    cat_group = p_add.add_mutually_exclusive_group(required=True)
-    cat_group.add_argument("--category", help="Shared category (e.g. caches, agents, live_databases)")
-    cat_group.add_argument("--host-section", help="Host-specific section under [hosts.<name>]")
-    p_add.add_argument("--mode", choices=VALID_MODES, required=True, help="Exclusion mode")
-    p_add.add_argument("--reason", required=True, help="Non-empty one-line rationale")
-    p_add.add_argument("--backup", default="", help="Recovery / alternate backup note")
-    p_add.add_argument("--added", default="", help="ISO date YYYY-MM-DD (defaults to today)")
-    p_add.add_argument("--notes", default="", help="Additional context")
-    p_add.add_argument("--wal", action="store_true", help="Also exclude -wal and -shm (fixed mode only)")
-
     return parser
 
 
@@ -1276,9 +976,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.command == "add":
-            return cmd_add(args)
-
         config_path = Path(args.config) if args.config else default_config_path()
         host = args.host.lower() if args.host else detect_host()
         entries = load_manifest(config_path, host)

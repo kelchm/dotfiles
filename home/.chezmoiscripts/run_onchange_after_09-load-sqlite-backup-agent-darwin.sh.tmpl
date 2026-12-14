@@ -14,12 +14,8 @@ domain="gui/$uid"
 # Avoid touching the live user's launchd session when applying to an alternate destination.
 dest_real="$dest_dir"
 home_real="${HOME:-}"
-if [ -d "$dest_dir" ]; then
-  dest_real="$(cd "$dest_dir" && pwd -P)"
-fi
-if [ -n "$home_real" ] && [ -d "$home_real" ]; then
-  home_real="$(cd "$home_real" && pwd -P)"
-fi
+[ -d "$dest_dir" ] && dest_real="$(cd "$dest_dir" && pwd -P)"
+[ -n "$home_real" ] && [ -d "$home_real" ] && home_real="$(cd "$home_real" && pwd -P)"
 if [ -n "$home_real" ] && [ "$dest_real" != "$home_real" ]; then
   echo "sqlite-daily-backup: skipping LaunchAgent load for alternate destination $dest_dir (HOME=$HOME)." >&2
   exit 0
@@ -30,24 +26,7 @@ if [ ! -f "$plist" ]; then
   exit 1
 fi
 
-if command -v plutil >/dev/null 2>&1; then
-  if ! lint_out="$(plutil -lint "$plist" 2>&1)"; then
-    echo "sqlite-daily-backup: invalid LaunchAgent plist: $lint_out" >&2
-    exit 1
-  fi
-fi
-
 mkdir -p "$dest_dir/Library/Logs"
-
-extra_path="${SQLITE_BACKUP_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin}"
-if ! PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}${extra_path:+:$extra_path}" command -v zstd >/dev/null 2>&1; then
-  echo "warning: zstd not found on PATH; daily SQLite backups require zstd (install with 'brew install zstd')." >&2
-fi
-
-if ! command -v launchctl >/dev/null 2>&1; then
-  echo "warning: launchctl not found on PATH; skipping LaunchAgent load." >&2
-  exit 0
-fi
 
 # Skip non-blockingly in headless/non-GUI sessions where gui/<uid> is unavailable.
 if ! launchctl print "$domain" >/dev/null 2>&1; then
