@@ -445,7 +445,7 @@ class TmExclusionsCliTests(unittest.TestCase):
         cp_res = self.run_cli("audit", "--log-file", str(cross_pass_log), "--min-mb", "50", env=env)
         self.assertEqual(cp_res.returncode, 0, cp_res.stderr)
         self.assertIn("Largest byte jumps", cp_res.stdout)
-        self.assertNotIn("+  130.0 MB", cp_res.stdout)
+        self.assertNotIn("130.0 MB", cp_res.stdout)
 
         # Non-finite and negative --min-mb values are rejected cleanly with exit 2.
         for bad_mb in ("nan", "inf", "-5"):

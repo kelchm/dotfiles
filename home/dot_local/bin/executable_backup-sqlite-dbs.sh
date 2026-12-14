@@ -223,7 +223,7 @@ backup_db() {
   fi
 
   local table_count=""
-  if ! table_count="$(sqlite3 -batch -init /dev/null -bail "$snap" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" </dev/null 2>&1)" || ! [[ "$table_count" =~ ^[1-9][0-9]*$ ]]; then
+  if ! table_count="$(sqlite3 -batch -init /dev/null -bail "$snap" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*';" </dev/null 2>&1)" || ! [[ "$table_count" =~ ^[1-9][0-9]*$ ]]; then
     log_err "$name: snapshot contains no user tables (got '${table_count:-empty}'); refusing to publish"
     return 1
   fi

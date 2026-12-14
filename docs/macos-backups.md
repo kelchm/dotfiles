@@ -41,7 +41,7 @@ Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and
    tm-exclusions apply --sudo
    ```
 
-   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`. For live databases with `backup_prefix`, `apply` withholds `-p` rules (both when printing and when running `--sudo`) until at least one daily archive exists in `~/Backups/sqlite-daily/` (pass `--force` to override).
+   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`. For each live database with `backup_prefix`, `apply` withholds its `-p` rules (both when printing and when running `--sudo`) until an archive for that database’s prefix (e.g., `t3-statev2-*.sqlite.zst`) exists in `~/Backups/sqlite-daily/` (pass `--force` to override).
 
 4. Verify exclusions, daily SQLite backup freshness (<48 h), and LaunchAgent status:
 
@@ -81,23 +81,4 @@ Logs go to `~/Library/Logs/sqlite-daily-backup.log`. The LaunchAgent runs with `
 
 ## Restoring a `.sqlite.zst` backup
 
-Before replacing a live SQLite database, **quit the owning application** and **remove any stale `-wal` and `-shm` sidecar files** so SQLite does not replay mismatched WAL pages over the restored snapshot. Stage the decompressed database in a private directory next to the target so permissions stay `0600`/`0700` and the final rename is atomic on the same filesystem.
-
-Example restoring T3 Code's `statev2.sqlite`:
-
-```bash
-# 1. Quit T3 Code completely and confirm no process holds the database open.
-lsof ~/.t3/userdata/statev2.sqlite
-
-# 2. Decompress beside the target and verify integrity (expect "ok").
-zstd -d ~/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst -o ~/.t3/userdata/statev2.restore.sqlite
-chmod 0600 ~/.t3/userdata/statev2.restore.sqlite
-sqlite3 -batch -init /dev/null -bail ~/.t3/userdata/statev2.restore.sqlite 'PRAGMA integrity_check;'
-
-# 3. Move the current DB and any stale -wal/-shm sidecars aside, then swap in the verified copy.
-mkdir -p ~/.t3/userdata/statev2.pre-restore
-mv ~/.t3/userdata/statev2.sqlite* ~/.t3/userdata/statev2.pre-restore/
-mv ~/.t3/userdata/statev2.restore.sqlite ~/.t3/userdata/statev2.sqlite
-```
-
-For Codex (`~/.codex/thread_history_1.sqlite`) or OpenCode (`~/.local/share/opencode/opencode.db`), follow the same sequence with the matching archive prefix (`codex-thread-history-1-*` or `opencode-*`) and target directory.
+Before replacing a live SQLite database, quit the owning application, decompress the `.sqlite.zst` archive with `zstd -d`, verify `PRAGMA integrity_check;` returns `ok`, move the existing database and any stale `-wal`/`-shm` sidecars aside, and move the verified copy into place with mode `0600`.

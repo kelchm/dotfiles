@@ -451,7 +451,7 @@ def check_daily_backup(
     if backup_dir.is_dir():
         try:
             for item in backup_dir.iterdir():
-                if not pattern.match(item.name):
+                if not pattern.match(item.name) or not item.is_file():
                     continue
                 try:
                     st = item.stat()

@@ -151,7 +151,7 @@ The `tools` module also deploys helpers alongside the core harnesses:
   diskutil apfs listSnapshots /Volumes/BuildCache   # expect 0 Time Machine snapshots
   ```
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
-- **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`/`add`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup, auditing, and restore instructions.
+- **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup and auditing.
 
 ## Extending the repo
 
