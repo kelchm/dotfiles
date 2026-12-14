@@ -57,9 +57,11 @@ fi
 
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   launchctl bootout "$domain/$label" 2>/dev/null || launchctl bootout "$domain" "$plist" 2>/dev/null || true
-  # launchctl bootout tears down asynchronously; wait up to 5s before bootstrapping.
+  # launchctl bootout tears down asynchronously; wait up to 30s (past launchd's
+  # default 20s ExitTimeOut) so an active backup finishes tearing down cleanly.
+  wait_tenths="${SQLITE_BACKUP_BOOTOUT_WAIT_TENTHS:-300}"
   i=0
-  while [ "$i" -lt 50 ]; do
+  while [ "$i" -lt "$wait_tenths" ]; do
     if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
       break
     fi
@@ -67,8 +69,8 @@ if launchctl print "$domain/$label" >/dev/null 2>&1; then
     i=$((i + 1))
   done
   if launchctl print "$domain/$label" >/dev/null 2>&1; then
-    echo "warning: $domain/$label is still tearing down (a backup may be active); reload later with: launchctl bootout $domain/$label && launchctl bootstrap $domain '$plist'" >&2
-    exit 0
+    echo "error: $domain/$label did not finish tearing down after bootout (a backup may still be running); re-run 'chezmoi apply' or reload with: launchctl bootout $domain/$label && launchctl bootstrap $domain '$plist'" >&2
+    exit 1
   fi
 fi
 

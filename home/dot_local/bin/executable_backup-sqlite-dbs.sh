@@ -81,13 +81,36 @@ cleanup() {
     rm -rf "$tmp_dir"
   fi
   if [ "${lock_acquired:-0}" -eq 1 ] && [ -d "${lock_dir:-}" ]; then
-    rm -rf "$lock_dir"
+    if [ -f "$lock_dir/pid" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$lock_dir"
+    fi
   fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+is_live_backup_pid() {
+  local pid="$1"
+  if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    return 1
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 1
+  fi
+  if command -v ps >/dev/null 2>&1; then
+    local cmd=""
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+    if [ -n "$cmd" ]; then
+      case "$cmd" in
+        *backup-sqlite-dbs*) return 0 ;;
+        *) return 1 ;;
+      esac
+    fi
+  fi
+  return 0
+}
 
 acquire_lock() {
   if mkdir "$lock_dir" 2>/dev/null; then
@@ -104,13 +127,18 @@ acquire_lock() {
   if [ -f "$lock_dir/pid" ]; then
     holder_pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
   fi
-  if [[ "$holder_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$holder_pid" 2>/dev/null; then
+  if is_live_backup_pid "$holder_pid"; then
     log_err "another backup-sqlite-dbs instance is already running (pid $holder_pid); aborting."
     return 1
   fi
 
-  log_info "removing stale lock directory $lock_dir (pid '${holder_pid:-unknown}' not running)"
-  rm -rf "$lock_dir"
+  # Atomically claim the stale lock via rename so two concurrent starters cannot
+  # delete each other's newly acquired lock directory.
+  local stale_dir="$backup_dir/.lock.stale.$$"
+  if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
+    log_info "removing stale lock directory $lock_dir (pid '${holder_pid:-unknown}' not running)"
+    rm -rf "$stale_dir"
+  fi
   if mkdir "$lock_dir" 2>/dev/null; then
     printf '%s\n' "$$" > "$lock_dir/pid"
     lock_acquired=1
@@ -253,7 +281,7 @@ backup_db() {
   fi
 
   local table_count=""
-  if ! table_count="$(sqlite3 -batch -init /dev/null -bail "$snap" "SELECT COUNT(*) FROM sqlite_master WHERE type='table';" </dev/null 2>&1)" || ! [[ "$table_count" =~ ^[1-9][0-9]*$ ]]; then
+  if ! table_count="$(sqlite3 -batch -init /dev/null -bail "$snap" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" </dev/null 2>&1)" || ! [[ "$table_count" =~ ^[1-9][0-9]*$ ]]; then
     rm -f "$snap" "$snap-wal" "$snap-shm" "$staged"
     log_err "$name: snapshot contains no user tables (got '${table_count:-empty}'); refusing to publish"
     return 1

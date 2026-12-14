@@ -100,8 +100,8 @@ added = "2026-12-13"
 
 [[caches.sticky]]
 path = "~/Library/Application Support/Claude/vm_bundles"
-reason = "Claude Desktop Linux VM rootfs.img bundles (10–18 GB)"
-backup = "reproducible"
+reason = "Claude Desktop Linux VM bundles (10–18 GB; already sticky-excluded by Claude Desktop)"
+backup = "ephemeral (re-downloadable VM images; Cowork sessiondata.img not backed up)"
 added = "2026-12-13"
 
 [[caches.sticky]]
@@ -227,6 +227,7 @@ added = "2026-12-13"
 [[live_databases.fixed]]
 path = "~/.t3/userdata/statev2.sqlite"
 wal = true
+backup_prefix = "t3-statev2"
 reason = "Live multi-GB T3 Code SQLite DB allocates full new sparsebundle blocks every hourly backup"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
 added = "2026-12-13"
@@ -235,6 +236,7 @@ notes = "Fixed-path (-p) required so exclusions survive WAL/SHM recreation and V
 [[live_databases.fixed]]
 path = "~/.codex/thread_history_1.sqlite"
 wal = true
+backup_prefix = "codex-thread-history-1"
 reason = "Live multi-GB Codex history SQLite DB causes hourly full-file sparsebundle copies"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
 added = "2026-12-13"
@@ -242,6 +244,7 @@ added = "2026-12-13"
 [[live_databases.fixed]]
 path = "~/.local/share/opencode/opencode.db"
 wal = true
+backup_prefix = "opencode"
 reason = "Live OpenCode SQLite DB updated continuously across sessions"
 backup = "daily zstd snapshot in ~/Backups/sqlite-daily/"
 added = "2026-12-13"

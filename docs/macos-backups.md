@@ -41,9 +41,9 @@ Entries are grouped by category (`[caches]`, `[agents]`, `[live_databases]`, and
    tm-exclusions apply --sudo
    ```
 
-   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`.
+   macOS requires both `sudo` and **Full Disk Access** for the terminal app running `tmutil addexclusion -p` / `-v` (*System Settings -> Privacy & Security -> Full Disk Access*). To preview exact commands first, run `tm-exclusions apply --dry-run`. For live databases with `backup_prefix`, `apply --sudo` refuses to register `-p` rules until at least one daily archive exists in `~/Backups/sqlite-daily/` (pass `--force` to override).
 
-4. Verify exclusions and LaunchAgent status:
+4. Verify exclusions, daily SQLite backup freshness (<48 h), and LaunchAgent status:
 
    ```bash
    tm-exclusions status --verbose
@@ -104,21 +104,26 @@ backup="$HOME/Backups/sqlite-daily/t3-statev2-YYYY-MM-DD.sqlite.zst"
     echo "restore aborted: PRAGMA integrity_check failed: $check" >&2
     exit 1
   fi
+  chmod 0600 "$stage/statev2.sqlite"
 
   # 3. Preserve the current database and sidecars before swapping in the verified snapshot.
-  prev="$HOME/.t3/userdata/statev2.pre-restore.$(date +%Y%m%dT%H%M%S)"
-  mkdir -p "$prev"
+  prev="$(mktemp -d "$HOME/.t3/userdata/statev2.pre-restore.$(date +%Y%m%dT%H%M%S).XXXXXX")"
   for f in "$HOME/.t3/userdata/statev2.sqlite" \
            "$HOME/.t3/userdata/statev2.sqlite-wal" \
            "$HOME/.t3/userdata/statev2.sqlite-shm"; do
     [ -e "$f" ] && mv "$f" "$prev/"
   done
 
-  # 4. Atomically move the verified snapshot into place (with no stale -wal or -shm).
-  chmod 0600 "$stage/statev2.sqlite"
-  mv "$stage/statev2.sqlite" "$HOME/.t3/userdata/statev2.sqlite"
+  # 4. Atomically move the verified snapshot into place (rolling back from $prev if mv fails).
+  if ! mv "$stage/statev2.sqlite" "$HOME/.t3/userdata/statev2.sqlite"; then
+    for f in "$prev"/*; do
+      [ -e "$f" ] && mv "$f" "$HOME/.t3/userdata/"
+    done
+    echo "restore failed; restored previous files from $prev" >&2
+    exit 1
+  fi
   echo "Restored statev2.sqlite (previous copy saved in $prev)"
 )
 ```
 
-For Codex (`~/.codex/thread_history_1.sqlite`) or OpenCode (`~/.local/share/opencode/opencode.db`), follow the same sequence with the matching archive prefix (`codex-thread-history-1-*` or `opencode-*`) and target directory.
+If the restore is interrupted after step 3, move the saved files back out of `statev2.pre-restore.*` into `~/.t3/userdata/` before restarting T3 Code. For Codex (`~/.codex/thread_history_1.sqlite`) or OpenCode (`~/.local/share/opencode/opencode.db`), follow the same sequence with the matching archive prefix (`codex-thread-history-1-*` or `opencode-*`) and target directory.

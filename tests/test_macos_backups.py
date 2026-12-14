@@ -151,6 +151,7 @@ class ManifestSchemaTests(unittest.TestCase):
             entry = live_dbs[raw_path]
             self.assertEqual(entry.mode, "fixed")
             self.assertTrue(entry.wal)
+            self.assertEqual(entry.backup_prefix, name)
             self.assertEqual(
                 entry.target_paths(),
                 [
@@ -389,15 +390,19 @@ class TmExclusionsCliTests(unittest.TestCase):
         calls_file.write_text("", encoding="utf-8")
         ap_sudo = self.run_cli("apply", "--sudo", env=env)
         self.assertEqual(ap_sudo.returncode, 0, ap_sudo.stderr)
-        sudo_calls = [
-            json.loads(line)
-            for line in calls_file.read_text(encoding="utf-8").splitlines()
-            if json.loads(line)["cmd"] == "sudo"
+        all_calls = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
+        priv_tmutil = [
+            c["args"]
+            for c in all_calls
+            if c["cmd"] == "tmutil" and c["args"][:2] in (["addexclusion", "-p"], ["addexclusion", "-v"])
         ]
-        self.assertEqual(len(sudo_calls), 2)
-        self.assertEqual(sudo_calls[0]["args"][:3], ["tmutil", "addexclusion", "-p"])
-        self.assertEqual(len(sudo_calls[0]["args"][3:]), 3)  # db + -wal + -shm
-        self.assertEqual(sudo_calls[1]["args"][:3], ["tmutil", "addexclusion", "-v"])
+        self.assertEqual(len(priv_tmutil), 2)
+        self.assertEqual(priv_tmutil[0][:2], ["addexclusion", "-p"])
+        self.assertEqual(len(priv_tmutil[0][2:]), 3)  # db + -wal + -shm
+        self.assertEqual(priv_tmutil[1][:2], ["addexclusion", "-v"])
+        if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+            sudo_calls = [c for c in all_calls if c["cmd"] == "sudo"]
+            self.assertEqual(len(sudo_calls), 2)
 
         st_after = self.run_cli("status", env=env)
         self.assertEqual(st_after.returncode, 0, st_after.stdout + st_after.stderr)
@@ -430,6 +435,29 @@ class TmExclusionsCliTests(unittest.TestCase):
         self.assertIn("2026-12-13 17:43:45  CANCELED", res.stdout)
         self.assertIn("+   1.7 GB", res.stdout)
         self.assertIn("389.5 MB  ( 1 ticks, 1 run(s))  ~/.t3/userdata/statev2.sqlite [manifest]", res.stdout)
+
+        # A <50 MB pass summary must still reset progress counters so the next pass
+        # does not produce a spurious cross-pass byte jump.
+        cross_pass_log = self.base / "cross-pass.log"
+        cross_pass_log.write_text(
+            "2026-12-13 10:00:00.000 I  backupd[1:1] [com.apple.TimeMachine:CopyProgress]\n"
+            "\tCopied: 10 (l:20 MB p:20 MB) Propagated: 0 (l:0 B p:0 B)\n"
+            "2026-12-13 10:01:00.000 I  backupd[1:1] [com.apple.TimeMachine:CopyProgress]\n"
+            "\t          10 Total Items Added (l: 20 MB p: 20 MB)\n"
+            "2026-12-13 11:00:00.000 I  backupd[1:1] [com.apple.TimeMachine:CopyProgress]\n"
+            "\tCopied: 200 (l:150 MB p:150 MB) Propagated: 0 (l:0 B p:0 B)\n",
+            encoding="utf-8",
+        )
+        cp_res = self.run_cli("audit", "--log-file", str(cross_pass_log), "--min-mb", "50", env=env)
+        self.assertEqual(cp_res.returncode, 0, cp_res.stderr)
+        self.assertIn("Largest byte jumps", cp_res.stdout)
+        self.assertNotIn("+  130.0 MB", cp_res.stdout)
+
+        # Non-finite and negative --min-mb values are rejected cleanly with exit 2.
+        for bad_mb in ("nan", "inf", "-5"):
+            bad_res = self.run_cli("audit", "--log-file", str(sample_log), "--min-mb", bad_mb, env=env)
+            self.assertEqual(bad_res.returncode, 2)
+            self.assertIn("finite non-negative", bad_res.stderr)
 
     def test_sizes_and_add_subcommands(self):
         env, _, _, _ = self.make_stubs()
@@ -480,7 +508,7 @@ class TmExclusionsCliTests(unittest.TestCase):
             env=env,
         )
         self.assertEqual(dup.returncode, 2)
-        self.assertIn("already exists", dup.stderr)
+        self.assertIn("duplicate", dup.stderr)
 
     def test_add_validates_in_memory_contracts_home_and_escapes_control_chars(self):
         env, _, _, _ = self.make_stubs()
@@ -524,6 +552,113 @@ class TmExclusionsCliTests(unittest.TestCase):
         entries = TM.load_manifest(self.manifest, host="hyperion", home=str(self.home))
         added_entry = next(e for e in entries if e.raw_path == "~/Library/Caches/Example")
         self.assertEqual(added_entry.reason, "Contains\ttab\rand\x07bell")
+
+        # Adding a path that exists on the active host (hyperion) into a different
+        # host section (other) succeeds cleanly.
+        cross_host_ok = self.run_cli(
+            "--config",
+            str(self.manifest),
+            "add",
+            str(self.base / "Volumes/RustBuildCache"),
+            "--host-section",
+            "other",
+            "--mode",
+            "volumes",
+            "--reason",
+            "Same volume path on another host",
+            env=env,
+        )
+        self.assertEqual(cross_host_ok.returncode, 0, cross_host_ok.stderr)
+
+        # Symlinked --config preserves the symlink and updates its target.
+        link_manifest = self.base / "symlink-exclusions.toml"
+        link_manifest.symlink_to(self.manifest)
+        sym_res = self.run_cli(
+            "--config",
+            str(link_manifest),
+            "add",
+            "~/Library/Caches/ViaSymlink",
+            "--category",
+            "caches",
+            "--mode",
+            "sticky",
+            "--reason",
+            "Added via symlink",
+            env=env,
+        )
+        self.assertEqual(sym_res.returncode, 0, sym_res.stderr)
+        self.assertTrue(link_manifest.is_symlink())
+        self.assertIn("~/Library/Caches/ViaSymlink", self.manifest.read_text(encoding="utf-8"))
+
+    def test_non_dict_plist_nested_sizes_and_daily_backup_freshness(self):
+        env, _, _, plist_file = self.make_stubs()
+
+        # Non-dictionary Time Machine plist root falls back to unreadable without crashing.
+        with plist_file.open("wb") as f:
+            plistlib.dump(["not", "a", "dict"], f)
+        raw, norm, uuids, readable = TM.read_tm_plist(plist_file)
+        self.assertFalse(readable)
+        self.assertEqual((raw, norm, uuids), ([], set(), set()))
+
+        # Nested exclusions do not double-count in the grand total of `sizes`.
+        nested_manifest = self.base / "nested.toml"
+        nested_manifest.write_text(
+            '[[caches.sticky]]\npath = "~/.cache"\nreason = "root"\n\n'
+            '[[caches.sticky]]\npath = "~/.cache/sub"\nreason = "nested"\n',
+            encoding="utf-8",
+        )
+        sub = self.home / ".cache/sub"
+        sub.mkdir(parents=True)
+        (sub / "blob.bin").write_bytes(b"z" * 102400)
+        sz = self.run_cli("--config", str(nested_manifest), "sizes", env=env)
+        self.assertEqual(sz.returncode, 0, sz.stderr)
+        # Extract per-entry root size and grand total; grand total must equal root size (not 2x).
+        lines = sz.stdout.splitlines()
+        root_size = next(ln.split("~/.cache")[0].strip() for ln in lines if ln.endswith("~/.cache"))
+        total_line = next(ln for ln in lines if ln.startswith("Total on-disk size"))
+        self.assertTrue(total_line.endswith(root_size), f"{total_line!r} != root {root_size!r}")
+
+        # Daily SQLite backup freshness in `status` + initial-archive guard in `apply --sudo`.
+        db = self.home / ".t3/userdata/statev2.sqlite"
+        db.parent.mkdir(parents=True)
+        db.write_bytes(b"sqlite")
+        backup_dir = self.home / "Backups/sqlite-daily"
+        fresh_manifest = self.base / "fresh.toml"
+        fresh_manifest.write_text(
+            '[[live_databases.fixed]]\n'
+            'path = "~/.t3/userdata/statev2.sqlite"\n'
+            'wal = true\n'
+            'backup_prefix = "t3-statev2"\n'
+            'reason = "Live DB"\n',
+            encoding="utf-8",
+        )
+        with plist_file.open("wb") as f:
+            plistlib.dump({"SkipPaths": [], "ExcludedVolumeUUIDs": []}, f)
+        env_b = dict(env, TM_EXCLUSIONS_CONFIG=str(fresh_manifest), SQLITE_BACKUP_DIR=str(backup_dir))
+
+        # 1. No daily archive yet -> apply --sudo refuses -p unless --force is passed.
+        blocked = self.run_cli("apply", "--sudo", env=env_b)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("refusing to add fixed-path (-p)", blocked.stderr)
+
+        # 2. Fresh archive (<48h) -> apply --sudo succeeds, then status returns 0.
+        backup_dir.mkdir(parents=True)
+        archive = backup_dir / "t3-statev2-2026-12-13.sqlite.zst"
+        archive.write_bytes(b"zst-data")
+        ok_apply = self.run_cli("apply", "--sudo", env=env_b)
+        self.assertEqual(ok_apply.returncode, 0, ok_apply.stderr)
+        st_fresh = self.run_cli("status", env=env_b)
+        self.assertEqual(st_fresh.returncode, 0, st_fresh.stdout + st_fresh.stderr)
+        self.assertIn("[daily sqlite backups]", st_fresh.stdout)
+        self.assertIn("OK      t3-statev2", st_fresh.stdout)
+
+        # 3. Stale archive (>48h) -> status warns STALE and returns exit 1 even when SkipPaths is OK.
+        old_ts = time.time() - 72 * 3600
+        os.utime(archive, (old_ts, old_ts))
+        st_stale = self.run_cli("status", env=env_b)
+        self.assertEqual(st_stale.returncode, 1)
+        self.assertIn("STALE   t3-statev2", st_stale.stdout)
+        self.assertIn("1 backup alert(s)", st_stale.stdout)
 
     def test_sizes_partial_du_and_apply_unreadable_plist_warning(self):
         env, _, _, plist_file = self.make_stubs()
@@ -778,6 +913,19 @@ class BackupSqliteDbsTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.backup_dir.glob("t3-statev2-*.sqlite.zst")), seeded)
         self.assertEqual([p for p in self.backup_dir.iterdir() if p.name.startswith(".tmp.")], [])
 
+        # 1b. Database with only internal sqlite_sequence table (no user tables) is rejected.
+        seq_only_path = self.home / ".codex/thread_history_1.sqlite"
+        seq_only_path.parent.mkdir(parents=True, exist_ok=True)
+        scon = sqlite3.connect(str(seq_only_path))
+        scon.execute("CREATE TABLE gone (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        scon.execute("DROP TABLE gone")
+        scon.commit()
+        scon.close()
+        res_seq = self.run_backup(extra_env={"SQLITE_BACKUP_DATE": "2026-12-11"}, stub_tmutil=True)
+        self.assertNotEqual(res_seq.returncode, 0)
+        self.assertIn("contains no user tables", res_seq.stderr)
+        self.assertFalse((self.backup_dir / "codex-thread-history-1-2026-12-11.sqlite.zst").exists())
+
         # 2. Failed staging exclusion aborts cleanly before running sqlite3.
         fail_bin = self.base / "fail-tmutil-bin"
         fail_bin.mkdir()
@@ -869,19 +1017,35 @@ class BackupSqliteDbsTests(unittest.TestCase):
         stale_tmp.mkdir()
         (stale_tmp / "leftover.sqlite").write_bytes(b"junk")
 
-        # Active lock (current test process PID) must abort without removing .tmp dirs.
+        # Live backup-sqlite-dbs process PID must abort without removing .tmp dirs.
+        fake_holder = self.base / "backup-sqlite-dbs.sh"
+        fake_holder.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        fake_holder.chmod(0o755)
+        holder = subprocess.Popen([BASH, str(fake_holder)])
+        self.addCleanup(lambda: (holder.terminate(), holder.wait(timeout=5)) if holder.poll() is None else None)
         lock_dir = self.backup_dir / ".lock"
         lock_dir.mkdir()
-        (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        (lock_dir / "pid").write_text(f"{holder.pid}\n", encoding="utf-8")
         res_locked = self.run_backup(stub_tmutil=True)
         self.assertNotEqual(res_locked.returncode, 0)
         self.assertIn("already running", res_locked.stderr)
         self.assertTrue(stale_tmp.is_dir())
+        holder.terminate()
+        holder.wait(timeout=5)
 
-        # Stale lock (non-existent PID) is reclaimed and stale .tmp.* dirs are swept.
-        (lock_dir / "pid").write_text("99999999\n", encoding="utf-8")
+        # Recycled live non-backup PID (current python unittest process) is reclaimed as stale.
+        (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
         res_reclaimed = self.run_backup(stub_tmutil=True)
         self.assertEqual(res_reclaimed.returncode, 0, res_reclaimed.stderr)
+        self.assertFalse(stale_tmp.exists())
+        self.assertFalse(lock_dir.exists())
+
+        # Dead PID is also reclaimed cleanly.
+        stale_tmp.mkdir()
+        lock_dir.mkdir()
+        (lock_dir / "pid").write_text("99999999\n", encoding="utf-8")
+        res_dead = self.run_backup(stub_tmutil=True)
+        self.assertEqual(res_dead.returncode, 0, res_dead.stderr)
         self.assertFalse(stale_tmp.exists())
         self.assertFalse(lock_dir.exists())
 
@@ -961,7 +1125,8 @@ class BootstrapHooksTests(unittest.TestCase):
             "if args[:1] == ['print']:\n"
             "    if args[1].count('/') == 1: raise SystemExit(113 if os.environ.get('LC_HEADLESS') == '1' else 0)\n"
             "    raise SystemExit(0 if st['loaded'] else 113)\n"
-            "if args[:1] == ['bootout']: st['loaded'] = False\n"
+            "if args[:1] == ['bootout']:\n"
+            "    if os.environ.get('LC_STUCK_BOOTOUT') != '1': st['loaded'] = False\n"
             "elif args[:1] == ['bootstrap']: st['loaded'] = True\n"
             "elif args[:1] != ['enable']: raise SystemExit(2)\n"
             "open(os.environ['LC_STATE'], 'w').write(json.dumps(st))\n",
@@ -999,6 +1164,17 @@ class BootstrapHooksTests(unittest.TestCase):
         r4 = subprocess.run([BASH], input=rendered_09, text=True, capture_output=True, env=env09)
         self.assertEqual(r4.returncode, 0, r4.stderr)
         self.assertIn("zstd not found", r4.stderr)
+
+        # Stuck bootout exits non-zero so chezmoi does not mark run_onchange done while unloaded.
+        r5 = subprocess.run(
+            [BASH],
+            input=rendered_09,
+            text=True,
+            capture_output=True,
+            env=dict(env09, LC_STUCK_BOOTOUT="1", SQLITE_BACKUP_BOOTOUT_WAIT_TENTHS="2"),
+        )
+        self.assertNotEqual(r5.returncode, 0)
+        self.assertIn("did not finish tearing down", r5.stderr)
 
         # Hook 10: runs tm-exclusions apply non-interactively and exits 0.
         tm_calls = self.base / "tm10-calls.jsonl"

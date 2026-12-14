@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import datetime as dt
 import errno
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -22,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 if sys.version_info < (3, 11):
     sys.exit(
@@ -32,8 +34,9 @@ if sys.version_info < (3, 11):
 import tomllib  # noqa: E402
 
 VALID_MODES = ("sticky", "fixed", "volumes")
-VALID_ENTRY_KEYS = frozenset({"path", "reason", "backup", "added", "notes", "wal"})
+VALID_ENTRY_KEYS = frozenset({"path", "reason", "backup", "backup_prefix", "added", "notes", "wal"})
 SECTION_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+DAILY_BACKUP_MAX_AGE_HOURS = 48.0
 DEFAULT_PLIST = "/Library/Preferences/com.apple.TimeMachine.plist"
 
 # Noisy OS/app-managed sticky xattr prefixes suppressed by default in `status`.
@@ -108,6 +111,7 @@ class Entry:
     path: str
     reason: str
     backup: str = ""
+    backup_prefix: str = ""
     added: str = ""
     notes: str = ""
     wal: bool = False
@@ -188,6 +192,17 @@ def _validate_entry(category: str, mode: str, idx: int, raw: object, home: str) 
     if not isinstance(backup, str):
         raise ManifestError(f"{ctx}.backup must be a string")
 
+    backup_prefix = raw.get("backup_prefix", "")
+    if not isinstance(backup_prefix, str):
+        raise ManifestError(f"{ctx}.backup_prefix must be a string")
+    if backup_prefix:
+        if not SECTION_NAME_RE.fullmatch(backup_prefix):
+            raise ManifestError(
+                f"{ctx}.backup_prefix must match {SECTION_NAME_RE.pattern} (got {backup_prefix!r})"
+            )
+        if mode != "fixed":
+            raise ManifestError(f"{ctx}.backup_prefix is only valid on fixed entries")
+
     notes = raw.get("notes", "")
     if not isinstance(notes, str):
         raise ManifestError(f"{ctx}.notes must be a string")
@@ -216,6 +231,7 @@ def _validate_entry(category: str, mode: str, idx: int, raw: object, home: str) 
         path=expanded,
         reason=reason.strip(),
         backup=backup.strip(),
+        backup_prefix=backup_prefix,
         added=added,
         notes=notes.strip(),
         wal=wal,
@@ -339,13 +355,25 @@ def read_tm_plist(plist_path: Path | None = None) -> tuple[list[str], set[str], 
             data = plistlib.load(f)
     except Exception:
         return [], set(), set(), False
+    if not isinstance(data, dict):
+        return [], set(), set(), False
 
-    raw_skips = [p.rstrip("/") or "/" for p in (data.get("SkipPaths") or []) if isinstance(p, str)]
+    skip_list = data.get("SkipPaths")
+    raw_skips = (
+        [p.rstrip("/") or "/" for p in skip_list if isinstance(p, str)]
+        if isinstance(skip_list, list)
+        else []
+    )
     norm_skips: set[str] = set()
     for p in raw_skips:
         norm_skips.add(p)
         norm_skips.add(safe_realpath(p))
-    uuids = {u.upper() for u in (data.get("ExcludedVolumeUUIDs") or []) if isinstance(u, str)}
+    uuid_list = data.get("ExcludedVolumeUUIDs")
+    uuids = (
+        {u.upper() for u in uuid_list if isinstance(u, str)}
+        if isinstance(uuid_list, list)
+        else set()
+    )
     return raw_skips, norm_skips, uuids, True
 
 
@@ -530,6 +558,48 @@ def parse_size_bytes(text: str) -> int:
 # Subcommands
 # ---------------------------------------------------------------------------
 
+def daily_backup_dir(home: str) -> Path:
+    override = os.environ.get("SQLITE_BACKUP_DIR")
+    if override:
+        return Path(override)
+    return Path(home) / "Backups/sqlite-daily"
+
+
+def check_daily_backup(
+    entry: Entry,
+    backup_dir: Path,
+    max_age_hours: float = DAILY_BACKUP_MAX_AGE_HOURS,
+) -> tuple[str, str]:
+    """Return (status, detail) where status is OK, STALE, MISSING, or ABSENT."""
+    if path_probe(entry.path) == "absent":
+        return "ABSENT", "source database absent"
+    pattern = re.compile(rf"^{re.escape(entry.backup_prefix)}-\d{{4}}-\d{{2}}-\d{{2}}\.sqlite\.zst$")
+    newest: tuple[float, Path, int] | None = None
+    if backup_dir.is_dir():
+        try:
+            for item in backup_dir.iterdir():
+                if not pattern.match(item.name):
+                    continue
+                try:
+                    st = item.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    continue
+                if newest is None or st.st_mtime > newest[0]:
+                    newest = (st.st_mtime, item, st.st_size)
+        except OSError:
+            pass
+    if newest is None:
+        return "MISSING", f"no {entry.backup_prefix}-YYYY-MM-DD.sqlite.zst archive found"
+    mtime, path, size = newest
+    age_hours = max(0.0, (time.time() - mtime) / 3600.0)
+    detail = f"{path.name} ({format_bytes(size)}, {age_hours:.1f}h old)"
+    if age_hours > max_age_hours:
+        return "STALE", f"{detail} > {max_age_hours:g}h"
+    return "OK", detail
+
+
 def cmd_list(entries: list[Entry], args: argparse.Namespace) -> int:
     home = home_dir()
     by_cat: dict[str, list[Entry]] = defaultdict(list)
@@ -620,11 +690,26 @@ def cmd_status(entries: list[Entry], args: argparse.Namespace) -> int:
             print(f"  ({hidden_noise} OS/app-managed sticky exclusions hidden; pass --all-untracked to show)")
         print()
 
-    print(
+    backup_issues = 0
+    backed_entries = [e for e in entries if e.backup_prefix]
+    if backed_entries:
+        bdir = daily_backup_dir(home)
+        print(f"[daily sqlite backups] ({contract_home(str(bdir), home)})")
+        for e in backed_entries:
+            bstatus, detail = check_daily_backup(e, bdir)
+            if bstatus in ("MISSING", "STALE"):
+                backup_issues += 1
+            print(f"  {bstatus:<7} {e.backup_prefix:<24} {contract_home(e.path, home)}  — {detail}")
+        print()
+
+    summary = (
         f"Summary: {counts['OK']} OK, {counts['MISSING']} MISSING, "
         f"{counts['ABSENT']} ABSENT, {untracked_total} untracked"
     )
-    return 1 if counts["MISSING"] > 0 else 0
+    if backed_entries:
+        summary += f", {backup_issues} backup alert(s)"
+    print(summary)
+    return 1 if (counts["MISSING"] > 0 or backup_issues > 0) else 0
 
 
 def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
@@ -632,6 +717,8 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         print("tm-exclusions: tmutil not found on PATH (macOS only).", file=sys.stderr)
         return 1
 
+    home = home_dir()
+    bdir = daily_backup_dir(home)
     _, norm_skips, volume_uuids, plist_readable = read_tm_plist()
     if not plist_readable:
         print(
@@ -642,6 +729,7 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
 
     missing_sticky: list[str] = []
     missing_fixed: list[str] = []
+    blocked_fixed_entries: list[Entry] = []
     missing_volumes: list[str] = []
 
     for e in entries:
@@ -651,11 +739,34 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         if e.mode == "sticky":
             missing_sticky.extend(missing)
         elif e.mode == "fixed":
+            if e.backup_prefix:
+                bstatus, _ = check_daily_backup(e, bdir)
+                if bstatus == "MISSING":
+                    blocked_fixed_entries.append(e)
+                    if args.sudo and not args.dry_run and not getattr(args, "force", False):
+                        continue
             missing_fixed.extend(missing)
         elif e.mode == "volumes":
             missing_volumes.extend(missing)
 
     rc = 0
+    if blocked_fixed_entries:
+        names = ", ".join(e.backup_prefix for e in blocked_fixed_entries)
+        if args.sudo and not args.dry_run and not getattr(args, "force", False):
+            print(
+                f"error: refusing to add fixed-path (-p) exclusions for {names} before a daily "
+                f"SQLite archive exists in {contract_home(str(bdir), home)}.\n"
+                "Run ~/.local/bin/backup-sqlite-dbs.sh first, or pass --force to exclude anyway.",
+                file=sys.stderr,
+            )
+            rc = 1
+        else:
+            print(
+                f"warning: no daily SQLite archive yet for {names} in {contract_home(str(bdir), home)}; "
+                "run ~/.local/bin/backup-sqlite-dbs.sh before running `tm-exclusions apply --sudo`.",
+                file=sys.stderr,
+            )
+
     # 1. Apply unprivileged sticky exclusions automatically.
     for path in missing_sticky:
         if args.dry_run:
@@ -679,7 +790,7 @@ def cmd_apply(entries: list[Entry], args: argparse.Namespace) -> int:
         priv_cmds.append(["tmutil", "addexclusion", "-v", vol])
 
     if not priv_cmds:
-        if not missing_sticky:
+        if not missing_sticky and not (blocked_fixed_entries and rc != 0):
             print("All active Time Machine exclusions are configured.")
         return rc
 
@@ -773,9 +884,9 @@ def parse_backupd_log(log_text: str, home: str, min_mb: float) -> dict:
                         "status": "CANCELED" if canceled else "OK",
                     }
                 )
-                run_idx += 1
-                prev_copied_p = None
-                prev_copied_n = None
+            run_idx += 1
+            prev_copied_p = None
+            prev_copied_n = None
             continue
 
         # CopyProgress tick
@@ -831,6 +942,12 @@ def parse_backupd_log(log_text: str, home: str, min_mb: float) -> dict:
 
 
 def cmd_audit(entries: list[Entry], args: argparse.Namespace) -> int:
+    if not math.isfinite(args.min_mb) or args.min_mb < 0:
+        print(
+            f"tm-exclusions audit: --min-mb must be a finite non-negative number (got {args.min_mb!r}).",
+            file=sys.stderr,
+        )
+        return 2
     home = home_dir()
     if args.log_file:
         log_text = Path(args.log_file).read_text(encoding="utf-8", errors="replace")
@@ -901,6 +1018,17 @@ def cmd_audit(entries: list[Entry], args: argparse.Namespace) -> int:
     return 0
 
 
+def _non_overlapping_roots(paths: list[str]) -> list[str]:
+    """Drop paths that are equal to or nested beneath another path in `paths`."""
+    resolved = sorted({safe_realpath(p).rstrip("/") or "/" for p in paths}, key=lambda p: (len(p), p))
+    roots: list[str] = []
+    for cand in resolved:
+        if any(r == "/" or cand == r or cand.startswith(r + "/") for r in roots):
+            continue
+        roots.append(cand)
+    return roots
+
+
 def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
     home = home_dir()
     by_cat: dict[str, list[Entry]] = defaultdict(list)
@@ -908,6 +1036,7 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
         by_cat[e.category].append(e)
 
     grand_kb = 0
+    all_existing: list[str] = []
     for cat, items in by_cat.items():
         print(f"[{cat}]")
         cat_kb = 0
@@ -922,6 +1051,7 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
                 else:
                     print(f"  {'ABSENT':>10}  {disp}")
                 continue
+            all_existing.extend(existing)
             proc = subprocess.run(["du", "-sk", *existing], text=True, capture_output=True)
             kb = 0
             parsed_lines = 0
@@ -941,6 +1071,17 @@ def cmd_sizes(entries: list[Entry], _args: argparse.Namespace) -> int:
                 print(f"  {format_bytes(kb * 1024):>10}  {disp}")
         grand_kb += cat_kb
         print(f"  {'subtotal':>10}: {format_bytes(cat_kb * 1024)}\n")
+
+    deduped = _non_overlapping_roots(all_existing)
+    if len(deduped) < len(all_existing) and deduped:
+        proc = subprocess.run(["du", "-sk", *deduped], text=True, capture_output=True)
+        dedup_kb = sum(
+            int(line.split()[0])
+            for line in proc.stdout.splitlines()
+            if line.split() and line.split()[0].isdigit()
+        )
+        if dedup_kb > 0 or proc.returncode == 0:
+            grand_kb = dedup_kb
 
     print(f"Total on-disk size of declared exclusions: {format_bytes(grand_kb * 1024)}")
     return 0
@@ -984,6 +1125,8 @@ def resolve_editable_manifest(explicit_config: str | None) -> Path:
 
 def cmd_add(args: argparse.Namespace) -> int:
     manifest_path = resolve_editable_manifest(args.config)
+    if manifest_path.is_symlink():
+        manifest_path = manifest_path.resolve()
     host = args.host.lower() if args.host else detect_host()
     home = home_dir()
 
@@ -1021,12 +1164,6 @@ def cmd_add(args: argparse.Namespace) -> int:
     written_path = contract_home(candidate.path, home)
 
     existing_text = manifest_path.read_text(encoding="utf-8") if manifest_path.is_file() else ""
-    if existing_text:
-        existing_entries = parse_manifest_text(existing_text, host, home, str(manifest_path))
-        existing_keys = {(e.mode, t) for e in existing_entries for t in e.target_paths()}
-        for target in candidate.target_paths():
-            if (candidate.mode, target) in existing_keys:
-                raise ManifestError(f"{candidate.mode} exclusion already exists for {target}")
 
     block_lines = [
         f"[[{section}.{args.mode}]]",
@@ -1100,6 +1237,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--sudo",
         action="store_true",
         help="Execute sudo tmutil commands for missing fixed/volume exclusions",
+    )
+    p_apply.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --sudo to add live_databases -p rules even before a daily SQLite archive exists",
     )
     p_apply.add_argument("--dry-run", action="store_true", help="Print actions without modifying anything")
 
