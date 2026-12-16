@@ -710,7 +710,7 @@ signingMethod = "none"
                     expect_mbx = tools_enabled and not (platform == "darwin" and arch != "arm64")
                     self.assertEqual(".config/mise/conf.d/mbx.toml" in managed, expect_mbx)
                     self.assertEqual(".local/share/hidden-display/hidden-display.m" in managed, expect_darwin)
-                    self.assertNotIn(".local/bin", managed)
+                    self.assertEqual(".local/bin" in managed, expect_darwin)
                     self.assertNotIn(".local/bin/python3.cmd", managed)
                     if not expect_darwin:
                         self.assertNotIn(".local", managed)
@@ -1493,6 +1493,50 @@ signingMethod = "none"
                 self.configure(profile)
                 managed = self.chezmoi("managed").stdout.splitlines()
                 self.assertIn(".codex/config.toml", managed)
+
+    def test_macos_sqlite_backups_and_tm_exclusions_scoping(self):
+        script_09 = ROOT / "home/.chezmoiscripts/run_onchange_after_09-load-sqlite-backup-agent-darwin.sh.tmpl"
+        script_10 = ROOT / "home/.chezmoiscripts/run_onchange_after_10-configure-timemachine-darwin.sh.tmpl"
+        targets = (
+            ".config/timemachine/exclusions.toml",
+            ".local/bin/backup-sqlite-dbs.sh",
+            ".local/bin/tm-exclusions",
+            "Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist",
+        )
+
+        for platform in ("darwin", "linux", "windows"):
+            for tools, runtimes in ((False, False), (True, False), (True, True)):
+                for bootstrap in (False, True):
+                    with self.subTest(platform=platform, tools=tools, runtimes=runtimes, bootstrap=bootstrap):
+                        self.platform = platform
+                        self.configure(
+                            "standalone",
+                            bootstrap=bootstrap,
+                            modules={"tools": tools, "runtimes": runtimes, "tools-re": False},
+                        )
+                        managed = self.chezmoi("managed").stdout.splitlines()
+                        expect_files = platform == "darwin" and tools
+                        expect_local_bin = (platform == "darwin" and tools) or (platform == "windows" and runtimes)
+                        for target in targets:
+                            self.assertEqual(target in managed, expect_files)
+                        self.assertEqual("Library" in managed, expect_files)
+                        self.assertEqual(".local/bin" in managed, expect_local_bin)
+
+                        expect_scripts = expect_files and bootstrap
+                        for script in (script_09, script_10):
+                            body = self.chezmoi("execute-template", "-f", str(script)).stdout
+                            self.assertEqual(bool(body.strip()), expect_scripts)
+
+        # Verify darwin apply permissions, idempotency, and private_Library (0700).
+        self.platform = "darwin"
+        self.configure("standalone", bootstrap=True)
+        self.apply()
+        if os.name != "nt":
+            self.assertEqual((self.home / "Library").stat().st_mode & 0o777, 0o700)
+            self.assertEqual((self.home / ".local/bin/backup-sqlite-dbs.sh").stat().st_mode & 0o777, 0o755)
+            self.assertEqual((self.home / ".local/bin/tm-exclusions").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.chezmoi("diff", "--exclude", "scripts").stdout, "")
+        self.chezmoi("verify", "--exclude", "scripts")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,62 @@
+{{- if and .bootstrap .modules.tools (eq .chezmoi.os "darwin") -}}
+#!/bin/bash
+set -euo pipefail
+
+# dest: {{ .chezmoi.destDir }}/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist
+# hash: {{ include "private_Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist.tmpl" | sha256sum }}
+
+dest_dir='{{ replace "'" "'\\''" .chezmoi.destDir }}'
+label="io.kelch.sqlite-daily-backup"
+plist="$dest_dir/Library/LaunchAgents/${label}.plist"
+uid="$(id -u)"
+domain="gui/$uid"
+
+# Avoid touching the live user's launchd session when applying to an alternate destination.
+dest_real="$dest_dir"
+home_real="${HOME:-}"
+[ -d "$dest_dir" ] && dest_real="$(cd "$dest_dir" && pwd -P)"
+[ -n "$home_real" ] && [ -d "$home_real" ] && home_real="$(cd "$home_real" && pwd -P)"
+if [ -n "$home_real" ] && [ "$dest_real" != "$home_real" ]; then
+  echo "sqlite-daily-backup: skipping LaunchAgent load for alternate destination $dest_dir (HOME=$HOME)." >&2
+  exit 0
+fi
+
+if [ ! -f "$plist" ]; then
+  echo "sqlite-daily-backup: LaunchAgent plist not found at $plist" >&2
+  exit 1
+fi
+
+mkdir -p "$dest_dir/Library/Logs"
+
+# Skip non-blockingly in headless/non-GUI sessions where gui/<uid> is unavailable.
+if ! launchctl print "$domain" >/dev/null 2>&1; then
+  echo "warning: launchd domain $domain is not active; load the LaunchAgent from a logged-in macOS session with: launchctl bootstrap $domain '$plist'" >&2
+  exit 0
+fi
+
+if launchctl print "$domain/$label" >/dev/null 2>&1; then
+  launchctl bootout "$domain/$label" 2>/dev/null || launchctl bootout "$domain" "$plist" 2>/dev/null || true
+  # launchctl bootout tears down asynchronously; wait up to 30s (past launchd's
+  # default 20s ExitTimeOut) so an active backup finishes tearing down cleanly.
+  wait_tenths="${SQLITE_BACKUP_BOOTOUT_WAIT_TENTHS:-300}"
+  i=0
+  while [ "$i" -lt "$wait_tenths" ]; do
+    if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    echo "error: $domain/$label did not finish tearing down after bootout (a backup may still be running); re-run 'chezmoi apply' or reload with: launchctl bootout $domain/$label && launchctl bootstrap $domain '$plist'" >&2
+    exit 1
+  fi
+fi
+
+launchctl enable "$domain/$label" 2>/dev/null || true
+if ! launchctl bootstrap "$domain" "$plist"; then
+  sleep 1
+  launchctl bootstrap "$domain" "$plist"
+fi
+launchctl print "$domain/$label" >/dev/null
+{{- end }}

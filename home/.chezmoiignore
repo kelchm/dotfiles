@@ -40,7 +40,7 @@
 {{ if not $hasConfigTargets }}
 .config
 {{ end }}
-{{- $hasLocalBin := and .modules.runtimes (eq .chezmoi.os "windows") -}}
+{{- $hasLocalBin := or (and .modules.runtimes (eq .chezmoi.os "windows")) (and .modules.tools (eq .chezmoi.os "darwin")) -}}
 {{- $hasLocalShare := and .modules.tools (eq .chezmoi.os "darwin") -}}
 {{ if not $hasLocalBin }}
 .local/bin

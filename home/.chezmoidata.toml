@@ -56,8 +56,14 @@ agents = [
 tools = [
     ".config/mise",
     ".config/mise/**",
+    ".config/timemachine",
+    ".config/timemachine/**",
+    ".local/bin/backup-sqlite-dbs.sh",
+    ".local/bin/tm-exclusions",
     ".local/share/hidden-display",
     ".local/share/hidden-display/**",
+    "Library",
+    "Library/**",
 ]
 tools-re = [
     ".config/reverse-engineering",
@@ -118,8 +124,14 @@ darwin = [
     ".config/iterm2",
     ".config/iterm2/**",
     ".config/mise/conf.d/github-public-ro.toml",
+    ".config/timemachine",
+    ".config/timemachine/**",
+    ".local/bin/backup-sqlite-dbs.sh",
+    ".local/bin/tm-exclusions",
     ".local/share/hidden-display",
     ".local/share/hidden-display/**",
+    "Library",
+    "Library/**",
 ]
 windows = [
     ".local/bin/python3.cmd",
