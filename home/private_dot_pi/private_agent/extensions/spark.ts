@@ -22,6 +22,9 @@ const execAsync = promisify(exec);
 const BASE_URL = (process.env.SPARK_BASE_URL || "https://ai.home.kelch.io/v1").replace(/\/+$/, "");
 // Every Pi start waits on this, including on machines that cannot reach the Sparks.
 const DISCOVERY_TIMEOUT_MS = 1500;
+// Separate budget for `!command` key helpers in auth.json so a slow helper does
+// not starve the /v1/models request.
+const KEY_COMMAND_TIMEOUT_MS = 5000;
 
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -147,12 +150,16 @@ function agentDir(): string {
 	return join(homedir(), ".pi", "agent");
 }
 
-async function resolveConfigValue(raw: string, signal?: AbortSignal): Promise<string | undefined> {
+async function resolveConfigValue(
+	raw: string,
+	signal?: AbortSignal,
+	scopedEnv?: Record<string, unknown>,
+): Promise<string | undefined> {
 	if (raw.startsWith("!")) {
 		const cmd = raw.slice(1).trim();
 		if (!cmd) return undefined;
 		try {
-			const { stdout } = await execAsync(cmd, { timeout: DISCOVERY_TIMEOUT_MS, signal, windowsHide: true });
+			const { stdout } = await execAsync(cmd, { timeout: KEY_COMMAND_TIMEOUT_MS, signal, windowsHide: true });
 			return stdout.trim() || undefined;
 		} catch {
 			return undefined;
@@ -161,7 +168,10 @@ async function resolveConfigValue(raw: string, signal?: AbortSignal): Promise<st
 	const expanded = raw.replace(/\$(?:\$|!|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (match, braced, bare) => {
 		if (match === "$$") return "$";
 		if (match === "$!") return "!";
-		return process.env[braced ?? bare] ?? "";
+		const name = braced ?? bare;
+		const scoped = scopedEnv && Object.hasOwn(scopedEnv, name) ? scopedEnv[name] : undefined;
+		if (typeof scoped === "string") return scoped;
+		return process.env[name] ?? "";
 	});
 	return expanded.trim() || undefined;
 }
@@ -171,9 +181,13 @@ async function resolveConfigValue(raw: string, signal?: AbortSignal): Promise<st
 async function resolveApiKey(signal?: AbortSignal): Promise<string | undefined> {
 	try {
 		const parsed = JSON.parse(await readFile(join(agentDir(), "auth.json"), "utf8")) as Record<string, unknown> | null;
-		const entry = parsed?.spark as { type?: unknown; key?: unknown } | null | undefined;
+		const entry = parsed?.spark as { type?: unknown; key?: unknown; env?: unknown } | null | undefined;
 		if (entry && entry.type === "api_key" && typeof entry.key === "string") {
-			return await resolveConfigValue(entry.key, signal);
+			const scopedEnv =
+				entry.env && typeof entry.env === "object" && !Array.isArray(entry.env)
+					? (entry.env as Record<string, unknown>)
+					: undefined;
+			return await resolveConfigValue(entry.key, signal, scopedEnv);
 		}
 	} catch {
 		// Missing or unreadable auth.json falls through to SPARK_API_KEY.
@@ -182,13 +196,12 @@ async function resolveApiKey(signal?: AbortSignal): Promise<string | undefined> 
 }
 
 async function servedModels(signal?: AbortSignal) {
-	const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
-	const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-	const apiKey = await resolveApiKey(combinedSignal);
+	const apiKey = await resolveApiKey(signal);
 	if (!apiKey) throw new Error("No Spark API key configured");
+	const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
 	const response = await fetch(`${BASE_URL}/models`, {
 		headers: { Authorization: `Bearer ${apiKey}` },
-		signal: combinedSignal,
+		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!response.ok) throw new Error(`${BASE_URL}/models returned HTTP ${response.status}`);
 	const data = ((await response.json()) as { data?: Served[] } | null)?.data;
