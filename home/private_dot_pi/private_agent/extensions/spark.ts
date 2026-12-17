@@ -19,12 +19,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const execAsync = promisify(exec);
 
+// Override only with an HTTPS endpoint; plain http:// sends the Bearer token unencrypted.
 const BASE_URL = (process.env.SPARK_BASE_URL || "https://ai.home.kelch.io/v1").replace(/\/+$/, "");
-// Every Pi start waits on this, including on machines that cannot reach the Sparks.
+// Every Pi start with a configured key waits on this, including off-LAN.
 const DISCOVERY_TIMEOUT_MS = 1500;
-// Separate budget for `!command` key helpers in auth.json so a slow helper does
-// not starve the /v1/models request.
-const KEY_COMMAND_TIMEOUT_MS = 5000;
+// Separate budget for `!command` key helpers in auth.json (cached once resolved
+// for the process lifetime). Worst-case startup with a hanging helper off-LAN is
+// KEY_COMMAND_TIMEOUT_MS + DISCOVERY_TIMEOUT_MS; literal/env keys pay 0 ms here.
+const KEY_COMMAND_TIMEOUT_MS = 3000;
+
+const commandCache = new Map<string, string>();
 
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -126,25 +130,8 @@ function expandHome(path: string): string {
 	return path;
 }
 
-function cliFlag(flag: string): string | undefined {
-	let value: string | undefined;
-	const prefix = `${flag}=`;
-	const argv = process.argv.slice(2);
-	for (let i = 0; i < argv.length; i++) {
-		const arg = argv[i];
-		if (arg === "--") break;
-		if (arg === flag && i + 1 < argv.length) {
-			value = argv[++i];
-		} else if (arg.startsWith(prefix)) {
-			value = arg.slice(prefix.length);
-		}
-	}
-	return value;
-}
-
 function agentDir(): string {
-	const fromCli = cliFlag("--agent-dir")?.trim();
-	if (fromCli) return expandHome(fromCli);
+	// Pi forwards --agent-dir into PI_CODING_AGENT_DIR before loading extensions.
 	const fromEnv = process.env.PI_CODING_AGENT_DIR?.trim();
 	if (fromEnv) return expandHome(fromEnv);
 	return join(homedir(), ".pi", "agent");
@@ -158,41 +145,65 @@ async function resolveConfigValue(
 	if (raw.startsWith("!")) {
 		const cmd = raw.slice(1).trim();
 		if (!cmd) return undefined;
+		const cached = commandCache.get(cmd);
+		if (cached !== undefined) return cached;
 		try {
 			const { stdout } = await execAsync(cmd, { timeout: KEY_COMMAND_TIMEOUT_MS, signal, windowsHide: true });
-			return stdout.trim() || undefined;
+			const resolved = stdout.trim();
+			if (!resolved) return undefined;
+			commandCache.set(cmd, resolved);
+			return resolved;
 		} catch {
 			return undefined;
 		}
 	}
+	let missingEnv = false;
 	const expanded = raw.replace(/\$(?:\$|!|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (match, braced, bare) => {
 		if (match === "$$") return "$";
 		if (match === "$!") return "!";
 		const name = braced ?? bare;
 		const scoped = scopedEnv && Object.hasOwn(scopedEnv, name) ? scopedEnv[name] : undefined;
 		if (typeof scoped === "string") return scoped;
-		return process.env[name] ?? "";
+		const inherited = process.env[name];
+		if (inherited !== undefined) return inherited;
+		missingEnv = true;
+		return "";
 	});
-	return expanded.trim() || undefined;
+	return missingEnv ? undefined : expanded.trim() || undefined;
 }
 
-// Mirrors Pi's provider-scoped credential precedence (auth.json > $SPARK_API_KEY)
-// so /v1/models discovery authenticates with the same key Pi sends on completions.
+// Resolves auth.json > $SPARK_API_KEY so /v1/models matches Pi's chat auth
+// (ignoring global --api-key and models.json overrides).
 async function resolveApiKey(signal?: AbortSignal): Promise<string | undefined> {
+	let raw: string;
 	try {
-		const parsed = JSON.parse(await readFile(join(agentDir(), "auth.json"), "utf8")) as Record<string, unknown> | null;
-		const entry = parsed?.spark as { type?: unknown; key?: unknown; env?: unknown } | null | undefined;
-		if (entry && entry.type === "api_key" && typeof entry.key === "string") {
-			const scopedEnv =
-				entry.env && typeof entry.env === "object" && !Array.isArray(entry.env)
-					? (entry.env as Record<string, unknown>)
-					: undefined;
-			return await resolveConfigValue(entry.key, signal, scopedEnv);
+		raw = await readFile(join(agentDir(), "auth.json"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+			return process.env.SPARK_API_KEY?.trim() || undefined;
 		}
-	} catch {
-		// Missing or unreadable auth.json falls through to SPARK_API_KEY.
+		return undefined;
 	}
-	return process.env.SPARK_API_KEY?.trim() || undefined;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return undefined;
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+	if (!Object.hasOwn(parsed, "spark")) {
+		return process.env.SPARK_API_KEY?.trim() || undefined;
+	}
+	const entry = (parsed as Record<string, unknown>).spark as
+		| { type?: unknown; key?: unknown; env?: unknown }
+		| null
+		| undefined;
+	if (!entry || entry.type !== "api_key" || typeof entry.key !== "string") return undefined;
+	const scopedEnv =
+		entry.env && typeof entry.env === "object" && !Array.isArray(entry.env)
+			? (entry.env as Record<string, unknown>)
+			: undefined;
+	return await resolveConfigValue(entry.key, signal, scopedEnv);
 }
 
 async function servedModels(signal?: AbortSignal) {
