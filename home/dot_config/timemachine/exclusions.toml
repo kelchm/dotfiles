@@ -243,6 +243,11 @@ wal = true
 reason = "Live ~700 MB Ritornel WAL SQLite database re-copied in full every hourly backup"
 backup = "Ritornel dated backups in ~/Backups/Ritornel/"
 
+[[hosts.persephone.volumes]]
+path = "/Volumes/RustBuildCache"
+reason = "Dedicated APFS build-cache volume for mbx (isolated from Data snapshots)"
+backup = "reproducible"
+
 [[hosts.persephone.sticky]]
 path = "~/.ollama/models"
 reason = "Large local Ollama LLM weights (~8.4 GB)"

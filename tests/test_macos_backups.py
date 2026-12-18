@@ -55,9 +55,8 @@ class ManifestSchemaTests(unittest.TestCase):
         persephone_paths = {e.raw_path for e in persephone}
         other_paths = {e.raw_path for e in other}
 
-        # Host-specific entries appear only on their owning host.
+        # Host-specific entries appear only on their owning host(s).
         for host_only in (
-            "/Volumes/RustBuildCache",
             "/private/var/lib/linux-builder/nixos.qcow2",
             "~/.lmstudio/models",
             "~/Music/ritornel-library",
@@ -78,6 +77,14 @@ class ManifestSchemaTests(unittest.TestCase):
             self.assertIn(persephone_only, persephone_paths)
             self.assertNotIn(persephone_only, hyperion_paths)
             self.assertNotIn(persephone_only, other_paths)
+
+        # Dedicated APFS Rust build cache volume is declared on both Hyperion and Persephone, not other hosts.
+        self.assertIn("/Volumes/RustBuildCache", hyperion_paths)
+        self.assertIn("/Volumes/RustBuildCache", persephone_paths)
+        self.assertNotIn("/Volumes/RustBuildCache", other_paths)
+        for entries in (hyperion, persephone):
+            vol_entry = next(e for e in entries if e.raw_path == "/Volumes/RustBuildCache")
+            self.assertEqual(vol_entry.mode, "volumes")
 
         # Key shared exclusions exist on every host.
         for shared in (
