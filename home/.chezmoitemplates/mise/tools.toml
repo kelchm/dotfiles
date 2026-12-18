@@ -2,7 +2,7 @@
 {{ if eq .profile "omarchy" -}}
 # Use the stock gh/OpenCode declarations on Omarchy.
 gh = "latest"
-opencode = { version = "latest", allow_builds = ["@opencode/cli"] }
+opencode = "latest"
 {{ else -}}
 "aqua:cli/cli" = "2.101.0"
 # Explicit backend also works with older mise registries on other machines.

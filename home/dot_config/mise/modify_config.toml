@@ -24,6 +24,17 @@
   {{- end -}}
   {{- $_ := unset $tools $oldName -}}
 {{- end -}}
+{{- if eq .profile "omarchy" -}}
+  {{- /* Omarchy's opencode uses the github backend, which rejects npm's allow_builds.
+       Drop it, and collapse a table left with only a version to the managed string. */ -}}
+  {{- $opencode := get $tools "opencode" -}}
+  {{- if and (kindIs "map" $opencode) (hasKey $opencode "allow_builds") -}}
+    {{- $_ := unset $opencode "allow_builds" -}}
+    {{- if or (empty $opencode) (and (eq (len $opencode) 1) (hasKey $opencode "version")) -}}
+      {{- $_ := unset $tools "opencode" -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- $managedTools := get $managed "tools" -}}
 {{- range $name, $value := $managedTools -}}
   {{- if and (kindIs "string" $value) (kindIs "map" (get $tools $name)) -}}

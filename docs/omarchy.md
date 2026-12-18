@@ -30,7 +30,7 @@ The SSH merge appends a fallback `Host *` block to `~/.ssh/config`, so existing 
 
 ## Launching and updating tools
 
-The profile uses Omarchy's `claude`, `codex`, `opencode`, `pi`, and `gh` declarations. These `latest` settings agree with its first-run launchers, which can run `mise use -g`. Grok is installed through mise's `grok` registry backend; Omarchy's fallback wrapper uses a different npm backend. Use the activated shell or mise shims so the installed registry tool takes precedence. Current Omarchy registries resolve `opencode` to OpenCode 2's npm backend; on an older registry, update mise first.
+The profile uses Omarchy's `claude`, `codex`, `opencode`, `pi`, and `gh` declarations. These `latest` settings agree with its first-run launchers, which can run `mise use -g`. Grok is installed through mise's `grok` registry backend; Omarchy's fallback wrapper uses a different npm backend. Use the activated shell or mise shims so the installed registry tool takes precedence. Current mise registries resolve `opencode` to OpenCode 2's native GitHub release backend; on an older registry, update mise first.
 
 Use the activated Bash shell or mise shims. GUI launchers outside an activated shell can use `mise exec -- <command>` so the managed updater environment is loaded.
 
