@@ -129,11 +129,17 @@ run = "echo keep"
         upgrades = config["tasks"]["harness:update"]["run"].split()[2:]
         self.assertIn("antigravity-cli", upgrades)
         self.assertNotIn("agy", upgrades)
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".agents/skills", ".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
             self.assertTrue((self.home / harness / "omarchy").is_symlink())
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             for skill in ["pr-monitor", "gh-stack"]:
                 self.assertEqual((self.home / harness / skill).resolve(),
                                  self.home / ".agents/skills" / skill)
+        self.assertEqual(
+            json.loads((self.home / ".gemini/config/skills.json").read_text()),
+            {"entries": [{"path": "~/.agents/skills"}]},
+        )
+        self.assertFalse((self.home / ".gemini/config/skills/pr-monitor").exists())
         self.assertTrue((self.home / ".agents/skills/gh-stack/SKILL.md").is_file())
         first = mise.read_bytes()
         self.apply()
@@ -208,6 +214,9 @@ extra_bins = ["opencode2"]
             '[apps.connector_76869538009648d5b282a4bb21c3d157]\nenabled = false\n',
         )
         original = local.read_bytes()
+        stale_gemini_link = self.home / ".gemini/config/skills/reverse-engineer-anything"
+        stale_gemini_link.parent.mkdir(parents=True, exist_ok=True)
+        stale_gemini_link.symlink_to("../../../.agents/skills/reverse-engineer-anything")
         self.apply()
         config = tomllib.loads(mise.read_text())
         pin = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]["rea"]
@@ -218,8 +227,9 @@ extra_bins = ["opencode2"]
         source = ROOT / "home/dot_agents/skills/reverse-engineer-anything"
         self.assertEqual((skill / "SKILL.md").read_bytes(), (source / "SKILL.md").read_bytes())
         self.assertTrue((skill / "references/native-and-artifacts.md").is_file())
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / skill.name).resolve(), skill.resolve())
+        self.assertFalse(stale_gemini_link.exists() or stale_gemini_link.is_symlink())
         self.assertEqual(local.read_bytes(), original)
         first = mise.read_bytes()
         self.apply()
@@ -318,8 +328,9 @@ minimum_release_age = "24h"
                 managed = self.chezmoi("managed").stdout.splitlines()
                 self.assertIn(".config/starship.toml", managed)
                 self.assertIn(".gemini/AGENTS.md", managed)
-                self.assertIn(".gemini/config/skills/pr-monitor", managed)
-                self.assertIn(".gemini/config/skills/reverse-engineer-anything", managed)
+                self.assertIn(".gemini/config/skills.json", managed)
+                self.assertNotIn(".gemini/config/skills/pr-monitor", managed)
+                self.assertNotIn(".gemini/config/skills/reverse-engineer-anything", managed)
                 self.assertIn(".pi/agent/extensions/spark.ts", managed)
                 self.assertIn(".pi/agent/extensions/talaria.ts", managed)
                 self.assertFalse(any("/tests/" in target for target in managed))
@@ -624,7 +635,7 @@ signingMethod = "none"
         self.apply()
         skill = self.home / ".agents/skills/gui-testing"
         self.assertTrue((skill / "SKILL.md").is_file())
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "gui-testing").resolve(), skill.resolve())
 
     def test_t3_delegation_skill_is_deployed_to_all_harnesses(self):
@@ -632,7 +643,7 @@ signingMethod = "none"
         self.apply()
         skill = self.home / ".agents/skills/t3-delegation"
         self.assertTrue((skill / "SKILL.md").is_file())
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "t3-delegation").resolve(), skill.resolve())
         for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
             self.assertIn("t3-delegation", (self.home / target).read_text())
@@ -642,7 +653,7 @@ signingMethod = "none"
         self.apply()
         skill = self.home / ".agents/skills/remote-hosts"
         self.assertTrue((skill / "SKILL.md").is_file())
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "remote-hosts").resolve(), skill.resolve())
         for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
             text = (self.home / target).read_text()
@@ -655,7 +666,7 @@ signingMethod = "none"
         skill = self.home / ".agents/skills/repo-setup"
         self.assertTrue((skill / "SKILL.md").is_file())
         self.assertTrue((skill / "references/baseline.md").is_file())
-        for harness in [".claude/skills", ".codex/skills", ".gemini/config/skills", ".pi/agent/skills"]:
+        for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "repo-setup").resolve(), skill.resolve())
         for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
             self.assertIn("repo-setup", (self.home / target).read_text())
@@ -665,6 +676,11 @@ signingMethod = "none"
         config_json = self.seed(".gemini/config/config.json", '{"plugins":{"swarm":{"enabled":true}}}\n')
         mcp_config = self.seed(".gemini/config/mcp_config.json", "{}\n")
         cli_settings = self.seed(".gemini/antigravity-cli/settings.json", '{"trustedWorkspaces":[]}\n')
+        legacy_link = self.home / ".gemini/config/skills/pr-monitor"
+        local_skill = self.home / ".gemini/config/skills/local-skill"
+        legacy_link.parent.mkdir(parents=True, exist_ok=True)
+        legacy_link.symlink_to("../../../.agents/skills/pr-monitor")
+        local_skill.symlink_to("/opt/local-skill")
         self.apply()
         gemini_agents = self.home / ".gemini/AGENTS.md"
         codex_agents = self.home / ".codex/AGENTS.md"
@@ -674,10 +690,12 @@ signingMethod = "none"
             if p.is_dir() and p.name != "reverse-engineer-anything"
         ) + ["gh-stack"]
         for skill in expected_skills:
-            link = self.home / ".gemini/config/skills" / skill
-            self.assertTrue(link.is_symlink(), f"missing symlink for {skill}")
-            self.assertEqual(link.resolve(), (self.home / ".agents/skills" / skill).resolve())
-        self.assertFalse((self.home / ".gemini/config/skills/reverse-engineer-anything").exists())
+            self.assertTrue((self.home / ".agents/skills" / skill / "SKILL.md").is_file(), f"missing skill {skill}")
+        self.assertFalse((self.home / ".agents/skills/reverse-engineer-anything").exists())
+        skills_json = json.loads((self.home / ".gemini/config/skills.json").read_text())
+        self.assertEqual(skills_json, {"entries": [{"path": "~/.agents/skills"}]})
+        self.assertFalse(legacy_link.exists() or legacy_link.is_symlink())
+        self.assertTrue(local_skill.is_symlink())
         self.assertEqual(config_json.read_text(), '{"plugins":{"swarm":{"enabled":true}}}\n')
         self.assertEqual(mcp_config.read_text(), "{}\n")
         self.assertEqual(cli_settings.read_text(), '{"trustedWorkspaces":[]}\n')

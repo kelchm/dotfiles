@@ -14,6 +14,22 @@
 # RTK's OpenCode 1 plugin; OpenCode 2 fails to load it and warns on every start.
 .config/opencode/plugins/rtk.ts
 
+# Antigravity loads ~/.agents/skills directly via ~/.gemini/config/skills.json.
+.gemini/config/skills/calibrate-initiative
+.gemini/config/skills/disk-cleanup
+.gemini/config/skills/gh-stack
+.gemini/config/skills/gui-testing
+.gemini/config/skills/harness-memory
+.gemini/config/skills/model-attribution
+.gemini/config/skills/pr-monitor
+.gemini/config/skills/remote-hosts
+.gemini/config/skills/repo-setup
+.gemini/config/skills/repo-workspace
+.gemini/config/skills/review-feedback
+.gemini/config/skills/t3-delegation
+.gemini/config/skills/t3-thread-search
+.gemini/config/skills/x-research
+
 {{ end }}
 {{ if and .modules.agents (index .modules "tools-re") }}
 # Replaced upstream REA instructions; the locally owned skill uses the CLI.
@@ -23,4 +39,5 @@
 .agents/skills/reverse-engineer-anything/references/evidence-workflows.md
 .agents/skills/reverse-engineer-anything/references/javascript-applications.md
 .agents/skills/reverse-engineer-anything/references/runtime-observation.md
+.gemini/config/skills/reverse-engineer-anything
 {{ end }}
