@@ -182,6 +182,79 @@ extra_bins = ["opencode2"]
         self.apply()
         self.assertEqual(p.read_bytes(), first)
 
+    def assert_mise_reapply_is_stable(self, p):
+        first = p.read_bytes()
+        self.apply()
+        self.assertEqual(p.read_bytes(), first)
+
+    def test_omarchy_opencode_drops_npm_allow_builds(self):
+        # mise's github backend for opencode rejects npm's allow_builds option.
+        self.configure()
+        cases = [
+            ("table", '[tools.opencode]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\n',
+             "latest"),
+            ("inline", 'tools.opencode = { version = "latest", allow_builds = ["@opencode/cli"] }\n',
+             "latest"),
+            ("old version", '[tools.opencode]\nversion = "1.0.0"\nallow_builds = ["@opencode/cli"]\n',
+             "latest"),
+            ("only allow_builds", '[tools.opencode]\nallow_builds = ["@opencode/cli"]\n', "latest"),
+            ("with os", '[tools.opencode]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\nos = ["linux"]\n',
+             {"version": "latest", "os": ["linux"]}),
+            ("with install_env", '[tools.opencode]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\n'
+             'install_env = { CUSTOM = "keep" }\n',
+             {"version": "latest", "install_env": {"CUSTOM": "keep"}}),
+            ("npm alias", '[tools."npm:@opencode/cli"]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\n',
+             "latest"),
+            ("npm alias with install_env", '[tools."npm:@opencode/cli"]\nversion = "latest"\n'
+             'allow_builds = ["@opencode/cli"]\ninstall_env = { CUSTOM = "keep" }\n',
+             {"version": "latest", "install_env": {"CUSTOM": "keep"}}),
+            ("npm alias with local opencode", '[tools.opencode]\nversion = "latest"\nos = ["linux"]\n'
+             '[tools."npm:@opencode/cli"]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\n',
+             {"version": "latest", "os": ["linux"]}),
+        ]
+        for name, text, expected in cases:
+            with self.subTest(name):
+                p = self.seed(".config/mise/config.toml", text)
+                self.apply()
+                rendered = p.read_text()
+                self.assertNotIn("allow_builds", rendered)
+                tools = tomllib.loads(rendered)["tools"]
+                self.assertEqual(tools["opencode"], expected)
+                self.assertNotIn("npm:@opencode/cli", tools)
+                self.assert_mise_reapply_is_stable(p)
+
+    def test_omarchy_compliant_opencode_table_is_not_rewritten(self):
+        self.configure()
+        self.apply()
+        p = self.home / ".config/mise/config.toml"
+        text = p.read_text().replace('opencode = "latest"\n', "")
+        self.assertNotIn("opencode =", text)
+        p.write_text("# personal comment\n" + text + '\n[tools.opencode]\nversion = "latest"\n')
+        original = p.read_bytes()
+        self.apply()
+        self.assertEqual(p.read_bytes(), original)
+
+    def test_standalone_keeps_npm_opencode_allow_builds(self):
+        self.configure("standalone")
+        expected = {"version": "latest", "allow_builds": ["@opencode/cli"]}
+        cases = [
+            ("fresh", None),
+            ("existing", '[tools."npm:@opencode/cli"]\nversion = "1.0.0"\nallow_builds = ["@opencode/cli"]\n'),
+            ("opencode alias", '[tools.opencode]\nversion = "latest"\nallow_builds = ["@opencode/cli"]\n'),
+        ]
+        for name, text in cases:
+            with self.subTest(name):
+                p = self.home / ".config/mise/config.toml"
+                if text is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    self.seed(".config/mise/config.toml", text)
+                self.apply()
+                tools = tomllib.loads(p.read_text())["tools"]
+                self.assertEqual(tools["npm:@opencode/cli"], expected)
+                self.assertNotIn("opencode", tools)
+                self.assert_mise_reapply_is_stable(p)
+
     def test_mise_keeps_comments_when_already_compliant(self):
         self.configure()
         self.apply()
