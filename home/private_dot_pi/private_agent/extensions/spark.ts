@@ -1,6 +1,8 @@
 /**
- * Local inference on the DGX Sparks (home-lab repo: sparks/inference/sparkrun/README.md).
- * TensorFold serves OpenAI-compatible chat completions, unauthenticated on the trusted LAN.
+ * Local inference on the DGX Sparks (home-lab repo: sparks/inference/k8s/README.md).
+ * TensorFold serves authenticated OpenAI-compatible chat completions at
+ * https://ai.home.kelch.io/v1 (Bearer token from Pi's auth.json `spark` entry
+ * or `SPARK_API_KEY`).
  *
  * The Sparks serve one model at a time and it changes between trials, so the
  * provider lists whatever /v1/models reports instead of a fixed entry. Pi's
@@ -8,11 +10,25 @@
  * default (T3 Code's "Pi default") need no change when the model is swapped.
  */
 
+import { exec } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const BASE_URL = process.env.SPARK_BASE_URL ?? "http://10.32.21.31:8888/v1";
-// Every Pi start waits on this, including on machines that cannot reach the Sparks.
+const execAsync = promisify(exec);
+
+// Override only with an HTTPS endpoint; plain http:// sends the Bearer token unencrypted.
+const BASE_URL = (process.env.SPARK_BASE_URL || "https://ai.home.kelch.io/v1").replace(/\/+$/, "");
+// Every Pi start with a configured key waits on this, including off-LAN.
 const DISCOVERY_TIMEOUT_MS = 1500;
+// Separate budget for `!command` key helpers in auth.json (cached once resolved
+// for the process lifetime). Worst-case startup with a hanging helper off-LAN is
+// KEY_COMMAND_TIMEOUT_MS + DISCOVERY_TIMEOUT_MS; literal/env keys pay 0 ms here.
+const KEY_COMMAND_TIMEOUT_MS = 3000;
+
+const commandCache = new Map<string, string>();
 
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -108,27 +124,114 @@ function describe(served: Served & { id: string }) {
 	};
 }
 
+function expandHome(path: string): string {
+	if (path === "~") return homedir();
+	if (path.startsWith("~/") || path.startsWith("~\\")) return join(homedir(), path.slice(2));
+	return path;
+}
+
+function agentDir(): string {
+	// Pi forwards --agent-dir into PI_CODING_AGENT_DIR before loading extensions.
+	const fromEnv = process.env.PI_CODING_AGENT_DIR?.trim();
+	if (fromEnv) return expandHome(fromEnv);
+	return join(homedir(), ".pi", "agent");
+}
+
+async function resolveConfigValue(
+	raw: string,
+	signal?: AbortSignal,
+	scopedEnv?: Record<string, unknown>,
+): Promise<string | undefined> {
+	if (raw.startsWith("!")) {
+		const cmd = raw.slice(1).trim();
+		if (!cmd) return undefined;
+		const cached = commandCache.get(cmd);
+		if (cached !== undefined) return cached;
+		try {
+			const { stdout } = await execAsync(cmd, { timeout: KEY_COMMAND_TIMEOUT_MS, signal, windowsHide: true });
+			const resolved = stdout.trim();
+			if (!resolved) return undefined;
+			commandCache.set(cmd, resolved);
+			return resolved;
+		} catch {
+			return undefined;
+		}
+	}
+	let missingEnv = false;
+	const expanded = raw.replace(/\$(?:\$|!|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (match, braced, bare) => {
+		if (match === "$$") return "$";
+		if (match === "$!") return "!";
+		const name = braced ?? bare;
+		const scoped = scopedEnv && Object.hasOwn(scopedEnv, name) ? scopedEnv[name] : undefined;
+		if (typeof scoped === "string") return scoped;
+		const inherited = process.env[name];
+		if (inherited !== undefined) return inherited;
+		missingEnv = true;
+		return "";
+	});
+	return missingEnv ? undefined : expanded.trim() || undefined;
+}
+
+// Resolves auth.json > $SPARK_API_KEY so /v1/models matches Pi's chat auth
+// (ignoring global --api-key and models.json overrides).
+async function resolveApiKey(signal?: AbortSignal): Promise<string | undefined> {
+	let raw: string;
+	try {
+		raw = await readFile(join(agentDir(), "auth.json"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+			return process.env.SPARK_API_KEY?.trim() || undefined;
+		}
+		return undefined;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return undefined;
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+	if (!Object.hasOwn(parsed, "spark")) {
+		return process.env.SPARK_API_KEY?.trim() || undefined;
+	}
+	const entry = (parsed as Record<string, unknown>).spark as
+		| { type?: unknown; key?: unknown; env?: unknown }
+		| null
+		| undefined;
+	if (!entry || entry.type !== "api_key" || typeof entry.key !== "string") return undefined;
+	const scopedEnv =
+		entry.env && typeof entry.env === "object" && !Array.isArray(entry.env)
+			? (entry.env as Record<string, unknown>)
+			: undefined;
+	return await resolveConfigValue(entry.key, signal, scopedEnv);
+}
+
 async function servedModels(signal?: AbortSignal) {
+	const apiKey = await resolveApiKey(signal);
+	if (!apiKey) throw new Error("No Spark API key configured");
 	const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
 	const response = await fetch(`${BASE_URL}/models`, {
+		headers: { Authorization: `Bearer ${apiKey}` },
 		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 	});
 	if (!response.ok) throw new Error(`${BASE_URL}/models returned HTTP ${response.status}`);
 	const data = ((await response.json()) as { data?: Served[] } | null)?.data;
 	// An empty list would replace the models on refresh, so a malformed body throws instead.
 	if (!Array.isArray(data)) throw new Error(`${BASE_URL}/models returned no data array`);
-	return data.filter((model): model is Served & { id: string } => typeof model?.id === "string").map(describe);
+	return data
+		.filter((model): model is Served & { id: string } => typeof model?.id === "string" && model.id.length > 0)
+		.map(describe);
 }
 
 export default async function (pi: ExtensionAPI) {
-	// Off the home network, or with the Sparks down, there is nothing to offer.
+	// Off the home network, without an API key, or with the Sparks down, there is nothing to offer.
 	const models = await servedModels().catch(() => []);
 	if (models.length === 0) return;
 	pi.registerProvider("spark", {
 		baseUrl: BASE_URL,
 		api: "openai-completions",
-		// The server ignores the key; Pi needs one to list the model.
-		apiKey: "none",
+		// Pi prefers a stored `spark` key in auth.json and falls back to $SPARK_API_KEY.
+		apiKey: "$SPARK_API_KEY",
 		models,
 		refreshModels: (context) => servedModels(context.signal),
 	});
