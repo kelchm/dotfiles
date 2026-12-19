@@ -1,13 +1,13 @@
 /**
  * Local inference on the DGX Sparks (home-lab repo: sparks/inference/k8s/README.md).
- * TensorFold serves authenticated OpenAI-compatible chat completions at
- * https://ai.home.kelch.io/v1 (Bearer token from Pi's auth.json `spark` entry
- * or `SPARK_API_KEY`).
+ * `agentgateway` fronts the Spark inference backends with authenticated
+ * OpenAI-compatible chat completions at https://ai.home.kelch.io/v1 (Bearer
+ * token from Pi's auth.json `spark` entry or `SPARK_API_KEY`).
  *
- * The Sparks serve one model at a time and it changes between trials, so the
- * provider lists whatever /v1/models reports instead of a fixed entry. Pi's
- * startup model then follows the served one, and callers that defer to Pi's
- * default (T3 Code's "Pi default") need no change when the model is swapped.
+ * The Sparks can serve multiple co-resident models and swap them between trials,
+ * so the provider lists whatever /v1/models reports in server order (the gateway
+ * puts the default model first). Pi's startup model and callers that defer to
+ * Pi's default (T3 Code's "Pi default") follow the served catalog automatically.
  */
 
 import { exec } from "node:child_process";
@@ -37,35 +37,71 @@ const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 type Level = "off" | (typeof LEVELS)[number];
 type LevelMap = Record<Level, string | null>;
+type InputModality = "text" | "image";
 
-// contextWindow and thinkingLevelMap apply only when the server reports none;
+// contextWindow, input, and thinkingLevelMap apply only when the server reports none;
 // maxContextWindow caps whatever it reports.
 type Entry = {
 	name?: string;
 	contextWindow?: number;
 	maxContextWindow?: number;
+	input?: InputModality[];
 	thinkingLevelMap?: LevelMap;
 	compat?: { supportsMidConvoSystemMessages?: boolean };
 };
 
-// TensorFold reports the window and thinking levels in /v1/models, so only
-// what it cannot know is kept here.
+// GLM has low, high, and max, plus none to disable thinking. The server
+// renders medium identically to max, so unsupported/duplicate levels are hidden.
+const GLM_LEVELS: LevelMap = {
+	off: "none",
+	minimal: null,
+	low: "low",
+	medium: null,
+	high: "high",
+	xhigh: null,
+	max: "max",
+};
+
+// Muse-Glimmer-1.5's llama.cpp chat template accepts only low, medium, high,
+// and xhigh (rejecting max with HTTP 400 and ignoring none). Hiding the
+// unsupported levels lets Pi clamp callers (e.g. defaultThinkingLevel: max)
+// cleanly into the supported range.
+const GLIMMER_LEVELS: LevelMap = {
+	off: null,
+	minimal: null,
+	low: "low",
+	medium: "medium",
+	high: "high",
+	xhigh: "xhigh",
+	max: null,
+};
+
+// Backends or gateways may omit model-specific quirks (such as mid-convo system
+// message support, or reasoning.supported_efforts on agentgateway v1.8.x), so
+// per-model overrides and fallbacks live here.
 const KNOWN: Record<string, Entry> = {
 	// Not served lately, and its Python server may report nothing beyond the ID,
 	// so GLM keeps its window and levels as a fallback.
 	"GLM-5.3-Flash-EXL3": {
 		name: "GLM-5.3-Flash",
 		contextWindow: 850000,
-		// GLM has low, high and max, plus none to disable thinking. The server
-		// renders medium exactly like max, so the other Pi levels are hidden.
-		thinkingLevelMap: { off: "none", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
+		thinkingLevelMap: GLM_LEVELS,
 	},
 	// Pi folds a changed prompt section (an edited AGENTS.md, a new skill) into the
 	// leading system message unless the model takes system messages mid-conversation,
 	// so the whole cached conversation is prefilled again: about 9 minutes at 800K
 	// tokens. GLM's template renders a later system message as its own <|system|>
 	// turn, and on November 21 the model followed one with the prefix still cached.
-	"GLM-5.3-Flash": { compat: { supportsMidConvoSystemMessages: true } },
+	"GLM-5.3-Flash": {
+		contextWindow: 1048576,
+		thinkingLevelMap: GLM_LEVELS,
+		compat: { supportsMidConvoSystemMessages: true },
+	},
+	// Co-resident llama.cpp backend on spark-2 (512K context, server-capped -n 32768).
+	"Muse-Glimmer-1.5": {
+		contextWindow: 524288,
+		thinkingLevelMap: GLIMMER_LEVELS,
+	},
 	// The Qwen kit serves a 1,048,576 window, but a 999,874-token prompt stalled
 	// both ranks on October 8 where 524,135 completed, so Pi compacts below that.
 	"Qwen3.8-Flash-Next": { name: "Qwen3.8-Flash-Next", maxContextWindow: 512000 },
@@ -75,46 +111,86 @@ const KNOWN: Record<string, Entry> = {
 // A model whose server reports no window still appears, with one small enough to be safe.
 const FALLBACK_CONTEXT_WINDOW = 128000;
 
-// /v1/models does not say whether images are accepted. A text-only launch
-// refuses the first image with a clear error, so a wrong guess fails loudly.
-const INPUT: ("text" | "image")[] = ["text", "image"];
+// Used only when /v1/models omits architecture.input_modalities and input_types.
+// A text-only launch refuses the first image with a clear error, so a wrong guess fails loudly.
+const FALLBACK_INPUT: InputModality[] = ["text", "image"];
 
 type Served = {
 	id?: unknown;
 	context_length?: unknown;
+	context_window?: unknown;
+	max_model_len?: unknown;
+	max_input_tokens?: unknown;
+	architecture?: { input_modalities?: unknown };
+	input_types?: unknown;
+	capabilities?: { reasoning?: unknown };
+	supported_parameters?: unknown;
 	reasoning?: { supported_efforts?: unknown };
 };
 
+function positiveNumber(...values: unknown[]): number | undefined {
+	for (const value of values) {
+		if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+	}
+	return undefined;
+}
+
+function inputModalities(...candidates: unknown[]): InputModality[] | undefined {
+	for (const modalities of candidates) {
+		if (!Array.isArray(modalities)) continue;
+		const found: InputModality[] = [];
+		for (const item of modalities) {
+			if ((item === "text" || item === "image") && !found.includes(item)) found.push(item);
+		}
+		if (found.length > 0) return found;
+	}
+	return undefined;
+}
+
 // Offers exactly the server's efforts, each as the Pi level of the same name and
-// none as off. Names Pi has no level for are dropped.
+// none/off as off. Names Pi has no level for are dropped.
 function levelMap(efforts: unknown): LevelMap | undefined {
 	if (!Array.isArray(efforts)) return undefined;
 	const offered = (level: string) => (efforts.includes(level) ? level : null);
-	const map = { off: offered("none") } as LevelMap;
+	const map = { off: offered("none") ?? offered("off") } as LevelMap;
 	for (const level of LEVELS) map[level] = offered(level);
 	return map;
 }
 
 function describe(served: Served & { id: string }) {
-	const known = KNOWN[served.id] ?? {};
-	const reported =
-		typeof served.context_length === "number" && Number.isFinite(served.context_length) && served.context_length > 0
-			? served.context_length
-			: undefined;
+	const known = Object.hasOwn(KNOWN, served.id) ? KNOWN[served.id] : {};
+	const reported = positiveNumber(
+		served.context_length,
+		served.context_window,
+		served.max_model_len,
+		served.max_input_tokens,
+	);
 	const contextWindow = Math.min(
 		reported ?? known.contextWindow ?? FALLBACK_CONTEXT_WINDOW,
 		known.maxContextWindow ?? Infinity,
 	);
-	const thinkingLevelMap = levelMap(served.reasoning?.supported_efforts) ?? known.thinkingLevelMap;
+	const input =
+		inputModalities(served.architecture?.input_modalities, served.input_types) ?? known.input ?? FALLBACK_INPUT;
+	const supportsReasoningEffort =
+		!Array.isArray(served.supported_parameters) || served.supported_parameters.includes("reasoning_effort");
+	const thinkingLevelMap =
+		served.capabilities?.reasoning === false
+			? undefined
+			: (levelMap(served.reasoning?.supported_efforts) ?? known.thinkingLevelMap);
 	// Pi cannot ask for thinking without naming a level, so a model with no
-	// levels above off gets no thinking control and runs at the server's default.
-	const reasoning = thinkingLevelMap !== undefined && LEVELS.some((level) => thinkingLevelMap[level] !== null);
+	// levels above off (and no generic reasoning_effort support) gets no thinking
+	// control and runs at the server's default.
+	const reasoning =
+		served.capabilities?.reasoning !== false &&
+		(thinkingLevelMap !== undefined
+			? LEVELS.some((level) => thinkingLevelMap[level] !== null)
+			: served.capabilities?.reasoning === true && supportsReasoningEffort);
 	return {
 		id: served.id,
 		name: known.name ?? served.id,
 		reasoning,
-		...(reasoning && { thinkingLevelMap }),
-		input: INPUT,
+		...(reasoning && thinkingLevelMap && { thinkingLevelMap }),
+		input,
 		contextWindow,
 		// 0 makes Pi send no output limit, so the server's default applies and is
 		// reduced to fit the room left in the window.
