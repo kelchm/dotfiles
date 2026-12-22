@@ -1680,7 +1680,9 @@ signingMethod = "none"
         settings = self.home / target
         self.apply()
         data = json.loads(settings.read_text())
-        self.assertIn("Windows.Terminal.VisualStudio", data.get("disabledProfileSources", []))
+        disabled = data.get("disabledProfileSources")
+        self.assertIsInstance(disabled, list)
+        self.assertIn("Windows.Terminal.VisualStudio", disabled)
         sources = [profile.get("source") for profile in data["profiles"]["list"]]
         self.assertNotIn("Windows.Terminal.VisualStudio", sources)
         self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
