@@ -21,8 +21,9 @@ env -u MBX_CARGO_SHIM_MODE "$mbx_bin" settings set -- '{{ replace "'" "'\\''" $k
 {{- end }}
 {{- if and (eq .chezmoi.os "darwin") (hasKey $settings "cache_dir") (regexMatch `(?i)^/volumes(/|$)` (index $settings "cache_dir")) }}
 
-# Non-blocking read-only check for macOS APFS volume invariants `mbx doctor` does not cover
-# (mount + hard quota, volume-wide Time Machine exclusion, zero Time Machine snapshots).
+# Non-blocking check for macOS APFS volume invariants `mbx doctor` does not cover (mount + hard
+# quota, volume-wide Time Machine exclusion, zero Time Machine snapshots, Spotlight indexing off).
+# Its only write is Spotlight's opt-out marker, and only on a volume that holds nothing but the cache.
 py_bin="$(command -v python3 || true)"
 if [ "$py_bin" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
   py_bin=""
@@ -112,6 +113,26 @@ else:
             f"warning: {len(tm_snaps)} Time Machine snapshot(s) remain on {vol}; inspect with "
             f"`diskutil apfs listSnapshots {shlex.quote(vol)}` and delete by UUID "
             f"(e.g. `sudo diskutil apfs deleteSnapshot {dev or shlex.quote(vol)} -uuid {first_uuid} -wait`).",
+            file=sys.stderr,
+        )
+
+# Spotlight indexes new volumes by default. Skip volumes that also hold other files, where search is wanted.
+if len(parts) > 1 and all(name.startswith(".") or name == parts[1] for name in os.listdir(vol)):
+    marker = os.path.join(vol, ".metadata_never_index")
+    try:
+        open(marker, "a").close()
+    except OSError as error:
+        print(f"warning: could not create {marker}: {error.strerror}.", file=sys.stderr)
+    try:
+        md = subprocess.run(["mdutil", "-s", vol], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        md_off = md.returncode == 0 and "disabled" in md.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        md_off = False
+    if not md_off:
+        print(
+            f"warning: Spotlight indexing is not confirmed off for {vol}. The .metadata_never_index marker applies from the "
+            f"next mount or restart; to turn indexing off and delete the index now, run "
+            f"`sudo mdutil -i off {shlex.quote(vol)} && sudo mdutil -X {shlex.quote(vol)}`.",
             file=sys.stderr,
         )
 PY

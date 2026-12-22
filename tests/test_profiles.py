@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -1178,6 +1179,57 @@ signingMethod = "none"
             )
             self.assertEqual(snap_fail.returncode, 0, snap_fail.stderr)
             self.assertIn("could not inspect Time Machine snapshots", snap_fail.stderr)
+
+        # Spotlight opt-out: run the embedded check against a temp directory that reports its own st_dev, so the marker
+        # is never written to a real volume.
+        check = rendered.split("<<'PY' || true\n", 1)[1].split("\nPY\n", 1)[0]
+        check_file = self.base / "volume-check.py"
+        check_file.write_text(
+            "import os, sys, types\n"
+            "real_stat, vol = os.stat, sys.argv.pop()\n"
+            "def fake_stat(path, *args, **kwargs):\n"
+            "    st = real_stat(path, *args, **kwargs)\n"
+            "    return types.SimpleNamespace(st_mode=st.st_mode, st_dev=-1) if path == vol else st\n"
+            "os.stat = fake_stat\n" + check + "\n"
+        )
+        (bins / "diskutil").write_text(
+            "#!/usr/bin/env python3\n"
+            "import plistlib, sys\n"
+            "out = {'DeviceIdentifier': 'disk9s2', 'FilesystemType': 'apfs', 'Snapshots': [],\n"
+            "       'Containers': [{'Volumes': [{'DeviceIdentifier': 'disk9s2', 'CapacityQuota': 60 * 1024**3}]}]}\n"
+            "sys.stdout.buffer.write(plistlib.dumps(out))\n"
+        )
+        (bins / "diskutil").chmod(0o755)
+        (bins / "tmutil").write_text("#!/bin/sh\necho '[Excluded]'\n")
+        (bins / "tmutil").chmod(0o755)
+        (bins / "mdutil").write_text("#!/bin/sh\nprintf '%s:\\n\\t%s\\n' \"$2\" \"$TEST_MDUTIL\"\n")
+        (bins / "mdutil").chmod(0o755)
+        vol = volumes / "TestBuildVol"
+        marker = vol / ".metadata_never_index"
+
+        def run_volume_check(status):
+            res = subprocess.run(
+                [sys.executable, str(check_file), "/Volumes/TestBuildVol/mbx", str(vol)],
+                text=True, capture_output=True, env=dict(base_env, TEST_MDUTIL=status),
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stderr
+
+        (vol / "mbx").mkdir(parents=True)
+        (vol / ".fseventsd").mkdir()
+        self.assertEqual(run_volume_check("Indexing disabled."), "")
+        self.assertTrue(marker.is_file())
+        self.assertEqual(run_volume_check("Indexing and searching disabled."), "")
+        for status in ("Indexing enabled.", "Index is read-only."):
+            stderr = run_volume_check(status)
+            self.assertIn(f"sudo mdutil -i off {vol} && sudo mdutil -X {vol}", stderr)
+            self.assertIn("next mount or restart", stderr)
+
+        # A volume that also holds other files keeps Spotlight.
+        marker.unlink()
+        (vol / "Documents").mkdir()
+        self.assertEqual(run_volume_check("Indexing enabled."), "")
+        self.assertFalse(marker.exists())
 
         # 4. When real mbx binary is installed locally, verify end-to-end config.toml write, 0600 mode, and preservation.
         real_mbx = None
