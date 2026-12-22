@@ -2,7 +2,7 @@
 
 Detailed delegation playbook for cloud-harness T3 Code orchestrators. Loaded alongside `t3-delegation` when choosing subagent models, review pairings, or multi-host routes; keep the always-loaded model table in `AGENTS.md` / `CLAUDE.md` lean.
 
-> **Local `pi` sessions:** This playbook is subordinate to Pi's local-only delegation boundary. Do not delegate to any cloud model named below from a `pi` session unless the user explicitly authorizes a cloud provider in the current thread.
+> **Local `pi` sessions:** This playbook is subordinate to Pi's local-only delegation boundary. Do not delegate to any cloud model named below from a `pi` session unless the user explicitly authorizes that specific cloud provider in the current thread.
 
 ## Cross-vendor review pairings & convergence
 

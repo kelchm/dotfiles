@@ -5,7 +5,7 @@
 
 You are running on a local Spark model through `pi`. These rules override the generic cross-lab delegation guidance above:
 
-- **Stay local by default:** Do not call `delegate_task` on public/cloud providers (`codex`, `claudeAgent`, `antigravity`, `opencode`, `cursor`) unless the user explicitly authorizes a cloud provider in this thread. If a task needs a cross-lab cloud review or cloud capability, stop and recommend it in your reply instead of spawning it.
+- **Stay local by default:** Do not call `delegate_task` on public/cloud providers (`codex`, `claudeAgent`, `antigravity`, `opencode`, `cursor`) unless the user explicitly authorizes that specific cloud provider in this thread. If a task needs a cross-lab cloud review or cloud capability, stop and recommend it in your reply instead of spawning it.
 - **Explicit local IDs and `thinking`:** Every `pi` `delegate_task` call must name an explicit local model ID (never `default`) and set `thinking` in `target.options`, including when delegating to your own model. For an explicitly authorized cloud provider, pass that provider's supported effort option instead.
 - **Concurrency and authority limits:** Cap concurrent local Spark agents at **4–6**, never merge PRs unless explicitly asked, and avoid letting Flash threads grow near ~800K context.
 

@@ -724,7 +724,7 @@ signingMethod = "none"
         pi_agents = (self.home / ".pi/agent/AGENTS.md").read_text()
         self.assertIn("Local Pi delegation boundary", pi_agents)
         self.assertIn("Do not call `delegate_task` on public/cloud providers", pi_agents)
-        self.assertIn("unless the user explicitly authorizes a cloud provider in this thread", pi_agents)
+        self.assertIn("unless the user explicitly authorizes that specific cloud provider in this thread", pi_agents)
         table_models = [
             (cells[0].strip("` "), cells[1].strip("` "))
             for line in pi_agents.splitlines()
@@ -742,7 +742,7 @@ signingMethod = "none"
             self.assertIn("claude-opus-5-6", text)
             self.assertIn("gemini-helium", text)
             self.assertNotIn("grok-4.6", text)
-            self.assertNotIn("Subscription cost tiers", text)
+            self.assertNotIn("docs/model-guidance.md", text)
 
     def test_remote_hosts_skill_is_deployed_to_all_harnesses(self):
         self.configure("standalone")
