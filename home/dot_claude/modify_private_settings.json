@@ -1,7 +1,8 @@
 {{- /* chezmoi:modify-template */ -}}
 {{- /* Keep machine-owned Claude settings; set top-level autoCompactWindow to 1000000
-     so per-model, project, CLI flag, T3 Code, and shell overrides keep working.
-     Preserve original bytes once compliant. */ -}}
+     so per-model, project, CLI flag, T3 Code, and shell overrides keep working, and
+     switchModelsOnFlag to false so a turn the safeguards flag never moves to the
+     fallback model by itself. Preserve original bytes once compliant. */ -}}
 {{- $original := .chezmoi.stdin -}}
 {{- $config := fromJsonc ($original | trim | default "{}") -}}
 {{- $changed := false -}}
@@ -19,6 +20,11 @@
   {{- end -}}
   {{- if not $compliant -}}
     {{- $_ := set $config "autoCompactWindow" 1000000 -}}
+    {{- $changed = true -}}
+  {{- end -}}
+  {{- $switch := get $config "switchModelsOnFlag" -}}
+  {{- if or (not (kindIs "bool" $switch)) $switch -}}
+    {{- $_ := set $config "switchModelsOnFlag" false -}}
     {{- $changed = true -}}
   {{- end -}}
 {{- end -}}
