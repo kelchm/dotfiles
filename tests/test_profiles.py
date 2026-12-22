@@ -1661,6 +1661,31 @@ signingMethod = "none"
         self.assertEqual(self.chezmoi("diff", "--exclude", "scripts").stdout, "")
         self.chezmoi("verify", "--exclude", "scripts")
 
+    def test_windows_terminal_disables_visual_studio_profile_source(self):
+        target = "AppData/Local/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"
+        for platform, terminal in [
+            ("windows", True),
+            ("windows", False),
+            ("darwin", True),
+            ("linux", True),
+        ]:
+            with self.subTest(platform=platform, terminal=terminal):
+                self.platform = platform
+                self.configure("standalone", modules={"terminal": terminal})
+                managed = self.chezmoi("managed").stdout.splitlines()
+                self.assertEqual(target in managed, platform == "windows" and terminal)
+
+        self.platform = "windows"
+        self.configure("standalone")
+        settings = self.home / target
+        self.apply()
+        data = json.loads(settings.read_text())
+        self.assertIn("Windows.Terminal.VisualStudio", data.get("disabledProfileSources", []))
+        sources = [profile.get("source") for profile in data["profiles"]["list"]]
+        self.assertNotIn("Windows.Terminal.VisualStudio", sources)
+        self.assertEqual(self.chezmoi("diff", str(settings)).stdout, "")
+        self.chezmoi("verify", str(settings))
+
 
 if __name__ == "__main__":
     unittest.main()
