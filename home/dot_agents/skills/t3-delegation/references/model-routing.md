@@ -11,7 +11,7 @@ Detailed delegation playbook for cloud-harness T3 Code orchestrators. Loaded alo
 - **Don't use `gemini-4-neon` as the only review gate** (or below `high` for a first review). Neon is useful as a second reader for backup/compatibility checks, and `gemini-helium` (`high`) works for a cheap same-vendor first pass, not a cross-vendor gate.
 - **Don't use `gpt-6.2-sol` as a default code reviewer** (kludgey/over-defensive taste).
 - **Wording-only / docs edits:** Single-vendor check is enough—don't spend two vendors on comment or copy delta checks.
-- **2-round stop rule:** Astra's main review failure mode is non-convergence (finding the next ring of edge cases round after round). After two fix rounds that still produce new blockers, stop patching—simplify, narrow the claim, or escalate to `claude-fable-5-2` for a premise/design check. Re-check only the delta, normally with the reviewer who blocked.
+- **2-round stop rule:** Astra's main review failure mode is non-convergence (finding the next ring of edge cases round after round). After two fix rounds that still produce new blockers, stop patching: simplify, narrow the claim, or escalate to `claude-fable-5-2` for a premise/design check. Re-check only the delta, normally with the reviewer who blocked.
 
 ## Small & cheap helper roles
 
