@@ -54,6 +54,8 @@ agents = [
     ".config/opencode/**",
 ]
 tools = [
+    ".colima",
+    ".colima/**",
     ".config/mise",
     ".config/mise/**",
     ".config/timemachine",
@@ -117,6 +119,8 @@ packages = [
 
 [dotfiles.platformPaths]
 darwin = [
+    ".colima",
+    ".colima/**",
     ".config/reverse-engineering",
     ".config/reverse-engineering/**",
     ".config/packages/Brewfile",

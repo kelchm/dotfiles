@@ -799,7 +799,7 @@ signingMethod = "none"
         self.apply()
         self.chezmoi("verify", "--exclude", "scripts")
 
-    def test_mbx_and_hidden_display_scoping(self):
+    def test_mbx_colima_and_hidden_display_scoping(self):
         pin = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]["mrBoxington"]
         build_script = ROOT / "home/.chezmoiscripts/run_onchange_after_07-install-hidden-display-darwin.sh.tmpl"
         mise_sh_script = ROOT / "home/.chezmoiscripts/run_onchange_after_02-install-mise-tools.sh.tmpl"
@@ -824,6 +824,13 @@ signingMethod = "none"
                     expect_darwin = platform == "darwin" and tools_enabled
                     expect_mbx = tools_enabled and not (platform == "darwin" and arch != "arm64")
                     self.assertEqual(".config/mise/conf.d/mbx.toml" in managed, expect_mbx)
+                    template = ".colima/_templates/default.yaml"
+                    self.assertEqual(template in managed, expect_darwin)
+                    if expect_darwin:
+                        config = self.chezmoi("cat", str(self.home / template)).stdout.splitlines()
+                        self.assertIn("disk: 60", config)
+                        self.assertIn("runtime: docker", config)
+                        self.assertIn("mounts: []", config)
                     self.assertEqual(".local/share/hidden-display/hidden-display.m" in managed, expect_darwin)
                     self.assertEqual(".local/bin" in managed, expect_darwin)
                     self.assertNotIn(".local/bin/python3.cmd", managed)

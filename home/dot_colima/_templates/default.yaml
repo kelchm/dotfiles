@@ -1,0 +1,22 @@
+cpu: 6
+memory: 12
+disk: 60
+runtime: docker
+vmType: vz
+rosetta: true
+binfmt: true
+mountType: virtiofs
+# An omitted mounts key disables the default writable home mount.
+mounts: []
+autoActivate: false  # Starting another profile must leave the shared Docker context alone.
+sshConfig: true
+docker:
+  log-opts: {max-size: 50m, max-file: "3"}
+  builder:
+    gc: {enabled: true, defaultReservedSpace: 5GB, defaultMaxUsedSpace: 15GB, defaultMinFreeSpace: 10GB}
+provision:
+  - mode: system
+    script: |
+      for m in /mnt/lima-colima*; do mount -o remount,discard "$m"; done
+      systemd-run --unit=docker-retention --on-boot=10min --on-unit-active=24h \
+        docker image prune -af --filter until=168h
