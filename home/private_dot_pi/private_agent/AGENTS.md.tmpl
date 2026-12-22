@@ -1,8 +1,15 @@
 # Global instructions
 
 {{ template "shared-agent-working-agreements.md" . }}
-## T3 Code delegation
+## Local Pi delegation boundary
 
-- Every `delegate_task` call sets a thinking level in `target.options`, chosen for the task, including when the child runs on your own model.
+You are running on a local Spark model through `pi`. These rules override the generic cross-lab delegation guidance above:
 
-{{ template "model-table.md" . }}
+- **Stay local by default:** Do not call `delegate_task` on public/cloud providers (`codex`, `claudeAgent`, `antigravity`, `opencode`, `cursor`) unless the user explicitly authorizes that specific cloud provider in this thread. If a task needs a cross-lab cloud review or cloud capability, stop and recommend it in your reply instead of spawning it.
+- **Explicit local IDs and `thinking`:** Every `pi` `delegate_task` call must name an explicit local model ID (never `default`) and set `thinking` in `target.options`, including when delegating to your own model. For an explicitly authorized cloud provider, pass that provider's supported effort option instead.
+- **Concurrency and authority limits:** Cap concurrent local Spark agents at **4–6**, never merge PRs unless explicitly asked, and avoid letting Flash threads grow near ~800K context.
+
+| provider | model                    | cost | intelligence | taste | rapport | notes |
+|----------|--------------------------|------|--------------|-------|---------|-------|
+| `pi`     | `spark/GLM-5.3-Flash`    | 0×   | 4            | 4     | 5       | Private, 1M ctx, no RE refusals. Polling (`high`, not `max`), private/bounded RE, schema decoding. Set `thinking` (`off`/`low`/`high`/`max`; T3 defaults to `max`). |
+| `pi`     | `spark/Muse-Glimmer-1.5` | 0×   | 5            | 5     | 6       | Private 30B multimodal (`glimmer15-mia`, 512K ctx, text+image). Repo Q&A, synthesis, internal architecture reviews (`xhigh` free). Coding/images untested; inflates severity, can miss premise, no forced `tool_choice`/JSON schema; set `thinking` (`low`/`medium`/`high`/`xhigh`; Pi clamps `max` to `xhigh`). Provisional. |

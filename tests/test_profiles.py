@@ -716,10 +716,33 @@ signingMethod = "none"
         self.apply()
         skill = self.home / ".agents/skills/t3-delegation"
         self.assertTrue((skill / "SKILL.md").is_file())
+        self.assertTrue((skill / "references/model-routing.md").is_file())
         for harness in [".claude/skills", ".codex/skills", ".pi/agent/skills"]:
             self.assertEqual((self.home / harness / "t3-delegation").resolve(), skill.resolve())
         for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md", ".pi/agent/AGENTS.md"]:
             self.assertIn("t3-delegation", (self.home / target).read_text())
+        pi_agents = (self.home / ".pi/agent/AGENTS.md").read_text()
+        self.assertIn("Local Pi delegation boundary", pi_agents)
+        self.assertIn("Do not call `delegate_task` on public/cloud providers", pi_agents)
+        self.assertIn("unless the user explicitly authorizes that specific cloud provider in this thread", pi_agents)
+        table_models = [
+            (cells[0].strip("` "), cells[1].strip("` "))
+            for line in pi_agents.splitlines()
+            if line.startswith("| `")
+            for cells in [[part.strip() for part in line.strip("|").split("|")]]
+        ]
+        self.assertEqual(
+            table_models,
+            [("pi", "spark/GLM-5.3-Flash"), ("pi", "spark/Muse-Glimmer-1.5")],
+        )
+        self.assertIn("skip cloud routing in `references/model-routing.md`", (skill / "SKILL.md").read_text())
+        self.assertIn("subordinate to Pi's local-only delegation boundary", (skill / "references/model-routing.md").read_text())
+        for target in [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md"]:
+            text = (self.home / target).read_text()
+            self.assertIn("claude-opus-5-6", text)
+            self.assertIn("gemini-helium", text)
+            self.assertNotIn("grok-4.6", text)
+            self.assertNotIn("docs/model-guidance.md", text)
 
     def test_remote_hosts_skill_is_deployed_to_all_harnesses(self):
         self.configure("standalone")

@@ -21,7 +21,7 @@ On Windows, install `twpayne.chezmoi` with WinGet, then use the same chezmoi com
 
 Initialization suggests `omarchy` when `/usr/share/omarchy` exists; otherwise it suggests `standalone`. Git signing defaults to `none` on a new machine. Existing identity, signing, and module choices survive `chezmoi init`.
 
-Customize this machine with `chezmoi edit-config`. The [profile guide](docs/profiles.md) covers module switches, bootstrap behavior, and configuration ownership; the [Omarchy guide](docs/omarchy.md) covers the local setup and 1Password integration; the [macOS backups guide](docs/macos-backups.md) covers Time Machine exclusions and daily SQLite backups.
+Customize this machine with `chezmoi edit-config`. The [profile guide](docs/profiles.md) covers module switches, bootstrap behavior, and configuration ownership; the [Omarchy guide](docs/omarchy.md) covers the local setup and 1Password integration; the [macOS backups guide](docs/macos-backups.md) covers Time Machine exclusions and daily SQLite backups; the [model guidance doc](docs/model-guidance.md) covers model calibration, delegation architecture, and local Pi boundaries.
 
 ## Everyday use
 
