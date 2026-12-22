@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>io.kelch.colima</string>
+    <key>RunAtLoad</key><true/>
+    <key>ExitTimeOut</key><integer>60</integer>
+    <key>EnvironmentVariables</key>
+    <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string><![CDATA[
+            command -v colima >/dev/null || exit 0
+            cd "$HOME" || exit 1
+            vm="${COLIMA_HOME:-$HOME/.colima}/_lima/colima"
+            if kill -0 "$(cat "$vm/ha.pid" 2>/dev/null)" 2>/dev/null; then
+                # An interrupted boot can leave a VM without its Docker context.
+                docker context inspect colima >/dev/null 2>&1 || colima stop
+            elif [ -S "$vm/ssh.sock" ]; then
+                # A killed VM can leave an SSH master that hangs the next boot.
+                ssh -F /dev/null -S "$vm/ssh.sock" -O exit localhost
+            fi
+            exec colima start -f --activate
+        ]]></string>
+    </array>
+</dict>
+</plist>

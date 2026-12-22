@@ -528,6 +528,61 @@ signingMethod = "none"
         self.apply()
         self.assertEqual(p.read_text(), original)
 
+    def test_builder_bootstrap(self):
+        self.platform = "darwin"
+        self.configure("standalone", bootstrap=True)
+        script = ROOT / "home/.chezmoiscripts/run_onchange_after_11-configure-builders.sh.tmpl"
+        bins = self.home / "bin"
+        for cmd in ("colima", "launchctl", "docker"):
+            stub = self.seed("bin/" + cmd, """#!/bin/bash
+echo "${0##*/} $*" >> "$HOME/calls"
+case "$*" in
+  "print "*/io.kelch.colima|"buildx inspect spark") test -e "$HOME/exists" ;;
+esac
+""")
+            stub.chmod(0o755)
+        (bins / "id").symlink_to(shutil.which("id"))
+        env = dict(os.environ, HOME=str(self.home), PATH=str(bins))
+
+        def run():
+            body = self.chezmoi("execute-template", "-f", str(script), env=env).stdout
+            calls = self.home / "calls"
+            calls.write_text("")
+            subprocess.run(["/bin/bash", "-c", body], env=env, check=True)
+            return calls.read_text()
+
+        calls = run()
+        self.assertIn("launchctl bootstrap gui/", calls)
+        self.assertNotIn("docker", calls)
+        self.seed("Development/Personal/home-lab/kubeconfig", "")
+        self.assertIn("docker buildx create --name spark --driver remote kube-pod://spark-builder-0?namespace=build&container=buildkit", run())
+        self.seed("exists", "")
+        self.assertNotRegex(run(), "bootstrap|create")
+        (bins / "docker").unlink()
+        self.assertNotIn("docker", run())
+
+    def test_spark_requires_local_kubeconfig(self):
+        self.platform = "darwin"
+        self.configure("standalone", sshAgent="1password", bootstrap=True)
+        original = "ServerAliveInterval 30\nHost *\n    User local\n"
+        config = self.seed(".ssh/config", original)
+        self.apply()
+        without = config.read_text()
+        self.assertNotIn("spark-nix", without)
+        kube = self.seed("Development/Personal/home-lab/kubeconfig", "")
+        self.apply()
+        text = config.read_text()
+        self.assertTrue(text.startswith("ServerAliveInterval 30\n# BEGIN dotfiles: spark-nix"))
+        self.assertLess(text.index("Host spark-nix"), text.index("Host *"))
+        self.assertIn("kubectl -n build exec -i spark-builder-0 -c nix", text)
+        self.assertIn("--builder spark", (self.home / ".codex/AGENTS.md").read_text())
+        self.apply()
+        self.assertEqual(config.read_text(), text)
+        kube.unlink()
+        self.apply()
+        self.assertEqual(config.read_text(), without)
+        self.assertNotIn("--builder spark", (self.home / ".codex/AGENTS.md").read_text())
+
     def test_opencode_uses_existing_json_without_creating_jsonc(self):
         self.configure()
         original = '{"theme":"omarchy","autoupdate":false}\n'
@@ -824,6 +879,7 @@ signingMethod = "none"
                     expect_darwin = platform == "darwin" and tools_enabled
                     expect_mbx = tools_enabled and not (platform == "darwin" and arch != "arm64")
                     self.assertEqual(".config/mise/conf.d/mbx.toml" in managed, expect_mbx)
+                    self.assertEqual("Library/LaunchAgents/io.kelch.colima.plist" in managed, expect_darwin)
                     template = ".colima/_templates/default.yaml"
                     self.assertEqual(template in managed, expect_darwin)
                     if expect_darwin:
