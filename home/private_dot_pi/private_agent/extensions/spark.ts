@@ -62,10 +62,10 @@ const GLM_LEVELS: LevelMap = {
 	max: "max",
 };
 
-// Muse-Glimmer-1.5's llama.cpp chat template accepts only low, medium, high,
-// and xhigh (rejecting max with HTTP 400 and ignoring none). Hiding the
-// unsupported levels lets Pi clamp callers (e.g. defaultThinkingLevel: max)
-// cleanly into the supported range.
+// Muse-Glimmer-1.5's chat template accepts only low, medium, high, and xhigh
+// (rejecting max with HTTP 400 and ignoring none). Hiding the unsupported
+// levels lets Pi clamp callers (e.g. defaultThinkingLevel: max) cleanly into
+// the supported range.
 const GLIMMER_LEVELS: LevelMap = {
 	off: null,
 	minimal: null,
@@ -97,7 +97,7 @@ const KNOWN: Record<string, Entry> = {
 		thinkingLevelMap: GLM_LEVELS,
 		compat: { supportsMidConvoSystemMessages: true },
 	},
-	// Co-resident llama.cpp backend on spark-2 (512K context, server-capped -n 32768).
+	// Co-resident TensorFold NVFP4 backend (`glimmer15-mia`) on spark-2 (512K context).
 	"Muse-Glimmer-1.5": {
 		contextWindow: 524288,
 		thinkingLevelMap: GLIMMER_LEVELS,
