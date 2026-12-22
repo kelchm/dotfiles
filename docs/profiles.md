@@ -61,7 +61,7 @@ Changing `profile` alone does not reset persisted module choices. To adopt a new
 5. Remove legacy RTK hooks, global tool requests, and installations (`agents`; macOS/Windows only).
 6. Install `github/gh-stack` if missing (`tools`), pinned to v0.2.0.
 7. Build and install `~/.local/bin/hidden-display` from `~/.local/share/hidden-display/hidden-display.m` (`tools`; macOS only, requires Xcode Command Line Tools).
-8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking read-only check for APFS mount/quota, Time Machine exclusion, and snapshots.
+8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking check for APFS mount/quota, Time Machine exclusion, snapshots, and Spotlight indexing (it adds a `.metadata_never_index` marker when the volume holds only the cache).
 9. Load or reload the daily SQLite backup LaunchAgent `io.kelch.sqlite-daily-backup` via `launchctl bootout`/`bootstrap` (`tools`; macOS only; skips non-blockingly when `gui/<uid>` is inactive).
 10. Reconcile declarative macOS Time Machine exclusions from `~/.config/timemachine/exclusions.toml` via `tm-exclusions apply` (applies unprivileged sticky exclusions and prints missing `sudo tmutil` commands non-blockingly; `tools`; macOS only).
 
@@ -126,30 +126,44 @@ The `tools` module also deploys helpers alongside the core harnesses:
   ```toml
   [data.mbx]
       cache_dir = "/Volumes/BuildCache/mbx"
-      "gc.max_total_size" = "40GiB"
+      "gc.max_size" = "15GiB"
+      "gc.max_total_size" = "50GiB"
       "gc.rustc_max_age" = "90d"
-      "target.evict_first" = [".t3/worktrees", ".claude/worktrees"]
+      "target.max_age" = "1d"
   ```
+
+  These values are a starting point for a 60 GiB build volume with one or two active worktrees:
+
+  - **`gc.max_size`** caps the shared store. It is counted against `gc.max_total_size` before build folders are, so an uncapped store can leave no room for them and every sweep then deletes active builds.
+  - **`target.max_age`** removes builds of deleted checkouts. `mbx` treats a checkout as gone only when its nearest surviving parent is on the same filesystem as the cache, so with `cache_dir` on its own volume (or checkouts on a tmpfs `/tmp`) it never notices a deletion and `mbx cache stats` reports `0 stale`.
+  - **Don't set `target.evict_first` to worktree folders** when most builds happen in worktrees: it evicts active builds ahead of everything else, including builds of deleted checkouts.
 
   Bootstrap step 8 applies declared entries through `mbx settings set` so `mbx` itself handles validation, `0600` permissions, config-path resolution (including `$XDG_CONFIG_HOME`), and preserving unrelated local keys (`remote.token` is rejected here; use `remote.token_file` or `MBX_REMOTE_TOKEN`). Removing a key from `[data.mbx]` relinquishes it to local control (`mbx settings unset <key>` resets it). With `bootstrap = false`, run `mbx settings set` manually.
 
   **macOS dedicated APFS build volume (Time Machine snapshot isolation):** macOS Time Machine local snapshots are volume-wide on `/System/Volumes/Data`, so excluding `~/Library/Caches/mbx` does not stop snapshots from pinning deleted Rust cache churn. On macOS machines with heavy Rust builds, put `cache_dir` on a separate APFS volume with a hard quota and a root-only volume-wide exclusion (unmounted `/Volumes/<Name>` paths fail closed in `mbx` rather than falling back to Data):
 
   ```bash
-  # 1. Create a bounded APFS volume in your startup APFS container (find container via `diskutil info /System/Volumes/Data`) and exclude it from Time Machine:
+  # 1. Create a bounded APFS volume in your startup APFS container (find container via `diskutil info /System/Volumes/Data`), exclude it from Time Machine, and turn off Spotlight:
   sudo diskutil apfs addVolume disk3 APFS BuildCache -quota 60GiB
   sudo tmutil addexclusion -v /Volumes/BuildCache
+  touch /Volumes/BuildCache/.metadata_never_index
+  sudo mdutil -i off /Volumes/BuildCache
 
   # 2. Declare [data.mbx] (above) via `chezmoi edit-config`, then run `chezmoi diff && chezmoi apply`.
   # 3. If migrating from ~/Library/Caches/mbx, clean old managed targets, links, and incremental state once builds are idle:
   MBX_CACHE_DIR="$HOME/Library/Caches/mbx" mbx clean --under "$HOME"
 
-  # 4. Verify `mbx` health plus the three macOS volume invariants `mbx doctor` does not cover:
+  # 4. Verify `mbx` health plus the macOS volume invariants `mbx doctor` does not cover:
   mbx doctor
   diskutil apfs list
   tmutil isexcluded /Volumes/BuildCache             # must start with [Excluded]
   diskutil apfs listSnapshots /Volumes/BuildCache   # expect 0 Time Machine snapshots
+  mdutil -s /Volumes/BuildCache                     # must say indexing is disabled; recheck after a restart
   ```
+
+  If Spotlight has already indexed the volume, `sudo mdutil -X /Volumes/BuildCache` deletes the index after `-i off`; "error removing" lines are harmless when it ends with a count of files removed. The index can reach several GiB and `du` cannot see it without root.
+
+  To check that builds of deleted checkouts really go away, build in a throwaway worktree, delete the worktree, and confirm with `mbx gc --dry-run` that its build is selected once it is older than `target.max_age`. Sweeps over budget remove the least recently used build first, so a deleted checkout's recent build can outlast an active one; clear it by hand with `mbx cache remove <deleted checkout path>`.
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
 - **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup and auditing.
 

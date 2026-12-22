@@ -39,7 +39,7 @@ Mostly reproducible, but each has its own cleanup command, and some remove more 
 |---|---|---|
 | Homebrew | `brew cleanup --dry-run` | `brew cleanup` (add `--prune=all` for every cached download) |
 | mise | `mise prune --dry-run` / `mise ls --prunable` (candidate list), `du -sh "$(mise cache path)"` | `mise uninstall <tool@version> ...` (exact vetted versions); `mise cache prune` or `mise cache clear` for downloads |
-| mbx | `mbx cache stats`, `mbx stats`, `mbx gc --dry-run` | `mbx gc`; untracked dirs in `targets/v1` lacking `.json` sidecars can exceed `gc.max_total_size` and stay invisible to `mbx gc` |
+| mbx | `mbx cache stats`, `mbx stats`, `mbx gc --dry-run` | `mbx gc`; untracked dirs in `targets/v1` lacking `.json` sidecars can exceed `gc.max_total_size` and stay invisible to `mbx gc`. When the cache and a deleted checkout are on different filesystems, mbx still counts it as live (`0 stale`); compare each `targets/v1/*.json` `workspace_root` with disk and clear confirmed-deleted ones with `mbx cache remove <path>` |
 | uv | `du -sh "$(uv cache dir)"` | `uv cache prune` (dangling entries and cached environments, which uv recreates), `uv cache clean` |
 | pnpm | `pnpm store path` | `pnpm store prune` |
 | npm | `du -sh ~/.npm/_cacache` | `npm cache clean --force` |
