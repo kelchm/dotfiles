@@ -1,6 +1,23 @@
 {{- /* chezmoi:modify-template */ -}}
 {{- $pattern := `(?ms)^# BEGIN dotfiles: 1Password SSH agent\r?\n.*?^# END dotfiles: 1Password SSH agent\r?\n?` -}}
 {{- $rest := regexReplaceAll $pattern .chezmoi.stdin "" -}}
+{{- $rest = regexReplaceAll `(?ms)^# BEGIN dotfiles: spark-nix\r?\n.*?^# END dotfiles: spark-nix\r?\n?` $rest "" -}}
+{{- if and (ne .chezmoi.os "windows") (stat (joinPath .chezmoi.destDir "Development/Personal/home-lab/kubeconfig")) -}}
+{{- /* Keep global directives global, and precede any Host * defaults. */ -}}
+{{- $hosts := regexFind `(?ims)^[ \t]*(Host|Match)[ \t=].*` $rest -}}
+{{- $global := trimSuffix $hosts $rest -}}
+{{ $global }}{{ if and $global (not (hasSuffix "\n" $global)) }}
+{{ end -}}
+# BEGIN dotfiles: spark-nix
+Host spark-nix
+    User root
+    ProxyCommand env KUBECONFIG=$HOME/Development/Personal/home-lab/kubeconfig kubectl -n build exec -i spark-builder-0 -c nix -- /nix/var/nix/profiles/default/bin/sshd -i -e -f /etc/builder/sshd_config
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel ERROR
+# END dotfiles: spark-nix
+{{ $rest = $hosts -}}
+{{- end -}}
 {{- if and (eq .sshAgent "1password") (ne .chezmoi.os "windows") -}}
 {{- $socket := "~/.1password/agent.sock" -}}
 {{- if eq .chezmoi.os "darwin" -}}

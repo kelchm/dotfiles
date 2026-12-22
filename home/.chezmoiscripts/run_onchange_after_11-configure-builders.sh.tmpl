@@ -1,0 +1,18 @@
+{{- if and .bootstrap .modules.tools (ne .chezmoi.os "windows") -}}
+#!/bin/bash
+set -eu
+[[ "$HOME" -ef '{{ replace "'" "'\\''" .chezmoi.destDir }}' ]] || exit 0
+
+{{ if and (eq .chezmoi.os "darwin") (lookPath "colima") -}}
+domain="gui/$(id -u)"
+if launchctl print "$domain" >/dev/null 2>&1 && ! launchctl print "$domain/io.kelch.colima" >/dev/null 2>&1; then
+  launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/io.kelch.colima.plist"
+fi
+{{ end -}}
+
+{{ if and (stat (joinPath .chezmoi.destDir "Development/Personal/home-lab/kubeconfig")) (lookPath "docker") -}}
+if ! docker buildx inspect spark >/dev/null 2>&1; then
+  docker buildx create --name spark --driver remote 'kube-pod://spark-builder-0?namespace=build&container=buildkit'
+fi
+{{ end -}}
+{{- end }}
