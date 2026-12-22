@@ -132,7 +132,7 @@ The `tools` module also deploys helpers alongside the core harnesses:
       "target.max_age" = "1d"
   ```
 
-  These values suit a 60 GiB build volume shared by several worktrees:
+  These values are a starting point for a 60 GiB build volume with one or two active worktrees:
 
   - **`gc.max_size`** caps the shared store. It is counted against `gc.max_total_size` before build folders are, so an uncapped store can leave no room for them and every sweep then deletes active builds.
   - **`target.max_age`** removes builds of deleted checkouts. `mbx` treats a checkout as gone only when its nearest surviving parent is on the same filesystem as the cache, so with `cache_dir` on its own volume (or checkouts on a tmpfs `/tmp`) it never notices a deletion and `mbx cache stats` reports `0 stale`.
