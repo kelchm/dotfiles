@@ -164,6 +164,19 @@ The `tools` module also deploys helpers alongside the core harnesses:
   If Spotlight has already indexed the volume, `sudo mdutil -X /Volumes/BuildCache` deletes the index after `-i off`; "error removing" lines are harmless when it ends with a count of files removed. The index can reach several GiB and `du` cannot see it without root.
 
   To check that builds of deleted checkouts really go away, build in a throwaway worktree, delete the worktree, and confirm with `mbx gc --dry-run` that its build is selected once it is older than `target.max_age`. Sweeps over budget remove the least recently used build first, so a deleted checkout's recent build can outlast an active one; clear it by hand with `mbx cache remove <deleted checkout path>`.
+- **macOS VM volume (Colima):** After applying `tools`, put Lima on a separate volume so Time Machine snapshots cannot pin deleted VM data. Check the container identifier and Spotlight settings as above. The 100 GiB quota fits one new profile (60 GiB data, 20 GiB root). Allow room for every disk at full size plus overhead before adding profiles.
+
+  ```bash
+  sudo diskutil apfs addVolume disk3 APFS LinuxVMs -quota 100GiB
+  sudo tmutil addexclusion -v /Volumes/LinuxVMs
+  touch /Volumes/LinuxVMs/.metadata_never_index
+  sudo mdutil -i off /Volumes/LinuxVMs
+  # For a new default profile. Retire old VMs before moving any remaining ~/.colima/_lima aside.
+  test ! -e ~/.colima/_lima && mkdir /Volumes/LinuxVMs/lima &&
+    ln -s /Volumes/LinuxVMs/lima ~/.colima/_lima && colima start --activate
+  ```
+
+  The symlink makes startup fail if the volume is missing. `COLIMA_HOME` would silently fall back to `~/.colima`. `colima stop` clears the Docker context. Use `--activate` when creating or recreating the default profile so plain `colima start` selects it again. Other new profiles leave the context alone. Existing profiles keep their settings and disk sizes.
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
 - **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup and auditing.
 
