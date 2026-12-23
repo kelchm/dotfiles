@@ -1,0 +1,29 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
+  enabledManagers: ["custom.regex", "github-actions"],
+
+  vulnerabilityAlerts: { enabled: true },
+  osvVulnerabilityAlerts: true,
+  schedule: ["before 6am on saturday"],
+
+  customManagers: [
+    {
+      description: "Versions annotated with a renovate comment, plus the commit pinned with them",
+      customType: "regex",
+      managerFilePatterns: ["/^home/\\.chezmoidata\\.toml$/", "/^\\.github/workflows/.+\\.yml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\n\\s*\\w+(?: =|:) [\"'](?<currentValue>[^\"']+)[\"'](?:\\n\\w+Commit = \"(?<currentDigest>[a-f0-9]{40})\")?",
+      ],
+    },
+  ],
+
+  packageRules: [
+    { matchFileNames: [".github/workflows/**"], groupName: "CI" },
+    {
+      description: "Each REA release supports specific Ghidra versions, so test before updating",
+      matchDepNames: ["rea-agents"],
+      dependencyDashboardApproval: true,
+    },
+  ],
+}

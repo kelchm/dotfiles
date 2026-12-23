@@ -18,6 +18,7 @@ jobs:
           python-version: '3.13'
       - name: Install chezmoi
         env:
+          # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.+)$
           CHEZMOI_VERSION: '2.73.1'
         run: |
           mkdir -p "$RUNNER_TEMP/chezmoi"
@@ -63,6 +64,7 @@ jobs:
             asset: windows_amd64.zip
     runs-on: ${{ matrix.os }}
     env:
+      # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.+)$
       CHEZMOI_VERSION: '2.73.1'
       GITHUB_TOKEN: ${{ github.token }}
       GH_TOKEN: ${{ github.token }}

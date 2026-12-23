@@ -4,7 +4,7 @@
 gh = "latest"
 opencode = "latest"
 {{ else -}}
-"aqua:cli/cli" = "2.101.0"
+"aqua:cli/cli" = "{{ .dotfiles.pins.gh }}"
 # Explicit backend also works with older mise registries on other machines.
 "npm:@opencode/cli" = { version = "latest", allow_builds = ["@opencode/cli"] }
 {{ end -}}

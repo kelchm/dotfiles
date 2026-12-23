@@ -390,6 +390,7 @@ extra_bins = ["opencode2"]
         self.assertTrue(data["modules"]["tools-re"])
 
     def test_standalone_platforms_and_bootstrap_render(self):
+        pins = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]
         for platform in ["linux", "darwin", "windows"]:
             with self.subTest(platform=platform):
                 self.platform = platform
@@ -416,7 +417,7 @@ minimum_release_age = "24h"
                 config = tomllib.loads(body)
                 self.assertEqual(config["tools"]["node"], "lts")
                 self.assertEqual(config["tools"]["python"], "3.12")
-                self.assertEqual(config["tools"]["aqua:cli/cli"], "2.101.0")
+                self.assertEqual(config["tools"]["aqua:cli/cli"], pins["gh"])
                 self.assertEqual(config["tools"]["antigravity-cli"], "latest")
                 self.assertNotIn("agy", config["tools"])
                 upgrades = config["tasks"]["harness:update"]["run"].split()[2:]
