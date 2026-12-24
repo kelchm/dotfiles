@@ -36,6 +36,7 @@ git = [
     ".config/git",
     ".gitconfig",
     ".config/git/dotfiles.gitconfig",
+    ".config/git/ignore",
     ".ssh",
     ".ssh/**",
 ]
