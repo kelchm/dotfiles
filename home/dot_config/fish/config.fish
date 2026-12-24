@@ -9,6 +9,10 @@ set -gx MISE_FISH_AUTO_ACTIVATE 0
 for brew_bin in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew $HOME/.linuxbrew/bin/brew
     if test -x $brew_bin
         $brew_bin shellenv fish | source
+        # Homebrew doesn't link these over Apple's copies. Keep in step with env.sh.
+        for dir in bison/bin curl/bin make/libexec/gnubin sqlite/bin
+            test -d $HOMEBREW_PREFIX/opt/$dir; and fish_add_path -gPm $HOMEBREW_PREFIX/opt/$dir
+        end
         break
     end
 end

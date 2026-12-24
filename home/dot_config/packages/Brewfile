@@ -4,6 +4,21 @@ brew "starship"
 brew "mise"
 brew "imagemagick"
 brew "zstd"
+
+# Replacements for the old or cut-down copies that ship with macOS and Xcode.
+brew "bash"
+brew "bind" # dig, host, nslookup
+brew "git"
+brew "less"
+brew "nano" # Apple's nano is pico
+brew "rsync"
+brew "vim"
+# Not linked over Apple's copies; env.sh and config.fish put these on PATH.
+brew "bison"
+brew "curl"
+brew "make"
+brew "sqlite"
+
 cask "1password-cli"
 cask "font-jetbrains-mono"
 cask "font-jetbrains-mono-nerd-font"
