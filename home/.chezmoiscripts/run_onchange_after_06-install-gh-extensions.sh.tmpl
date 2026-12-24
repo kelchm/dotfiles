@@ -23,7 +23,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}/gh"
 current="$data/extensions/gh-stack"
 previous="$data/gh-stack.previous"
 if [ "$installed" = "$pin" ]; then
-  rm -rf "$previous"
+  rm -rf "$previous" || true
   echo "github/gh-stack $pin is already installed."
   exit 0
 fi
@@ -36,10 +36,11 @@ if [ -n "$installed" ] && ! { rm -rf "$previous" && mv "$current" "$previous"; }
 fi
 
 if gh extension install github/gh-stack --pin "$pin"; then
-  rm -rf "$previous"
+  rm -rf "$previous" || true
 else
   echo "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script." >&2
-  if [ -d "$previous" ]; then
+  # Restore only what this run set aside; any other leftover may be incomplete.
+  if [ -n "$installed" ]; then
     rm -rf "$current" && mv "$previous" "$current" && echo "Restored the previous github/gh-stack." >&2
   fi
 fi

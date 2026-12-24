@@ -540,7 +540,7 @@ dir="$XDG_DATA_HOME/gh/extensions/gh-stack"
 case "$1 $2" in
   "extension list")
     printf 'gh local\\t\\t\\ngh other\\towner/gh-other\\tv1.0.0\\n'
-    [ ! -f "$dir/version" ] || printf 'gh stack\\tgithub/gh-stack\\t%s\\n' "$(cat "$dir/version")" ;;
+    [ ! -s "$dir/version" ] || printf 'gh stack\\tgithub/gh-stack\\t%s\\n' "$(cat "$dir/version")" ;;
   "extension install")
     echo "$*" >> "$HOME/installs"
     mkdir "$dir" || exit 1
@@ -550,18 +550,21 @@ case "$1 $2" in
 esac
 """)
         stub.chmod(0o755)
-        # name, installed, set aside by an interrupted run, install fails, locked, expected version, installs
+        # name, installed ("" is unrecognized), leftover copy, install fails, locked folder, expected version, installs
         cases = [
-            ("missing", None, None, False, False, pin, 1),
-            ("current", pin, None, False, False, pin, 0),
-            ("current with leftovers", pin, "v0.0.1", False, False, pin, 0),
-            ("older", "v0.0.1", None, False, False, pin, 1),
-            ("newer", "v99.0.0", None, False, False, pin, 1),
-            ("install fails", "v0.0.1", None, True, False, "v0.0.1", 1),
-            ("nothing to restore", None, None, True, False, None, 1),
-            ("interrupted, then fails", None, "v0.0.1", True, False, "v0.0.1", 1),
-            ("interrupted, then works", None, "v0.0.1", False, False, pin, 1),
-            ("cannot move", "v0.0.1", None, False, True, "v0.0.1", 0),
+            ("missing", None, None, False, None, pin, 1),
+            ("missing with leftovers", None, "v0.0.1", False, None, pin, 1),
+            ("current", pin, None, False, None, pin, 0),
+            ("current with leftovers", pin, "v0.0.1", False, None, pin, 0),
+            ("current with stuck leftovers", pin, "v0.0.1", False, previous, pin, 0),
+            ("older", "v0.0.1", None, False, None, pin, 1),
+            ("newer", "v99.0.0", None, False, None, pin, 1),
+            ("install fails", "v0.0.1", None, True, None, "v0.0.1", 1),
+            ("install fails with leftovers", "v0.0.2", "v0.0.1", True, None, "v0.0.2", 1),
+            ("leftovers are not restored", None, "v0.0.1", True, None, None, 1),
+            ("unrecognized copy is kept", "", "v0.0.1", True, None, "", 1),
+            ("cannot move", "v0.0.1", None, False, current.parent, "v0.0.1", 0),
+            ("cannot clear leftovers", "v0.0.2", "v0.0.1", False, previous, "v0.0.2", 0),
         ]
         shells = [("darwin", "sh", ["/bin/bash"])]
         if shutil.which("pwsh"):
@@ -580,21 +583,24 @@ esac
                     shutil.rmtree(data, ignore_errors=True)
                     current.parent.mkdir(parents=True)
                     for folder, version in ((current, installed), (previous, aside)):
-                        if version:
+                        if version is not None:
                             folder.mkdir()
-                            (folder / "version").write_text(version + "\n")
+                            (folder / "version").write_text(version)
                     self.seed("installs", "")
                     if locked:
-                        current.parent.chmod(0o555)
+                        locked.chmod(0o555)
                     try:
                         result = subprocess.run([*command, str(script)], env=dict(env, FAIL="1" if fail else ""),
                                                 text=True, capture_output=True)
                     finally:
-                        current.parent.chmod(0o755)
+                        stuck = previous.exists()
+                        if locked:
+                            locked.chmod(0o755)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     version = current / "version"
                     self.assertEqual(version.read_text().strip() if version.exists() else None, expected, result.stderr)
-                    self.assertFalse(previous.exists())
+                    # Leftovers outlast a run only when they are stuck or nothing was installed.
+                    self.assertEqual(stuck, locked == previous or (fail and not installed and aside is not None))
                     calls = (self.home / "installs").read_text().splitlines()
                     self.assertEqual(calls, [f"extension install github/gh-stack --pin {pin}"] * installs)
 

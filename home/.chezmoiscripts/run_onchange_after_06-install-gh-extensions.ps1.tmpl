@@ -48,7 +48,8 @@ try {
         Remove-Previous
     } else {
         Write-Warning "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script."
-        if (Test-Path -LiteralPath $previous) {
+        # Restore only what this run set aside; any other leftover may be incomplete.
+        if ($installed) {
             if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force -ErrorAction Stop }
             [System.IO.Directory]::Move($previous, $current)
             Write-Warning "Restored the previous github/gh-stack."
