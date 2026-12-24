@@ -14,7 +14,7 @@
   - Before writing anything personal or private into a public repo, get the user's explicit confirmation, or suggest a private repo they name.
   - If you find saved harness memory, mention it and leave it in place. `harness-memory` covers sorting it.
 - For Rust builds, use plain `cargo` (which routes through `mbx` where enabled) instead of overriding `CARGO_TARGET_DIR` or `--target-dir` to scratch paths; keeping builds inside `mbx`'s managed targets preserves cache reuse and, on macOS machines with a dedicated excluded build volume, keeps churn out of Time Machine snapshots.
-{{- $colima := and (eq .chezmoi.os "darwin") (hasKey . "colima") }}
+{{- $colima := and (eq .chezmoi.os "darwin") .modules.tools (hasKey . "colima") }}
 {{- if $colima }}
 - On macOS, only launchd should start shared Colima. Before restarting, stopping, pruning or recreating it, check `docker --context colima ps` and `colima ssh -- uptime` with timeouts. Builds may only show up as load. If plain `docker` fails or hangs, run `launchctl kickstart -k gui/$(id -u)/io.kelch.colima` once and allow a minute. Copy out anything valuable. Unused images are pruned after 7 days even if rebuilt. Only add a profile for different settings and delete it that session with `colima delete <profile> --data --force`.
 {{- end }}

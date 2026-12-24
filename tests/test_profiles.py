@@ -593,11 +593,29 @@ esac
         for line in ("cpu: 4", "memory: 8", "disk: 60", "runtime: docker", "mounts: []"):
             self.assertIn(line, config)
 
-        # A partial declaration fails rather than guessing a size.
-        self.configure("standalone", extra="[data.colima]\ncpu = 4\n")
-        result = self.chezmoi("cat", str(self.home / template), check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("memory", result.stderr)
+        # Init also keeps it beside [data.mbx], and re-init changes nothing.
+        self.configure("standalone", extra=COLIMA + '[data.mbx]\n"gc.max_size" = "15GiB"\n')
+        self.chezmoi("init")
+        first = self.config.read_text()
+        self.assertEqual(tomllib.loads(first)["data"]["colima"], {"cpu": 4, "memory": 8})
+        self.assertEqual(tomllib.loads(first)["data"]["mbx"], {"gc.max_size": "15GiB"})
+        self.chezmoi("init")
+        self.assertEqual(self.config.read_text(), first)
+
+        # Without the tools module there is no managed VM to describe.
+        self.configure("standalone", extra=COLIMA, modules={"tools": False, "runtimes": False, "tools-re": False})
+        self.assertNotIn(plist, self.chezmoi("managed").stdout)
+        agents = self.chezmoi("cat", str(self.home / ".codex/AGENTS.md")).stdout
+        self.assertNotIn("shared Colima", agents)
+        self.assertNotIn("--builder spark", agents)
+
+        # Missing or invalid sizes fail before anything is applied.
+        for sizes in ("cpu = 4", "cpu = -1\nmemory = 8", "cpu = 4\nmemory = false", 'cpu = 4\nmemory = "8\\ndisk: 1"'):
+            with self.subTest(sizes=sizes):
+                self.configure("standalone", extra=f"[data.colima]\n{sizes}\n")
+                result = self.chezmoi("managed", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("memory", result.stderr)
 
     def test_spark_requires_local_kubeconfig(self):
         self.platform = "darwin"
@@ -620,6 +638,12 @@ esac
         self.apply()
         self.assertEqual(config.read_text(), without)
         self.assertNotIn("--builder spark", (self.home / ".codex/AGENTS.md").read_text())
+
+        # The SSH host needs only the kubeconfig, not Colima.
+        self.seed("Development/Personal/home-lab/kubeconfig", "")
+        self.configure("standalone", sshAgent="1password", bootstrap=True)
+        self.apply()
+        self.assertEqual(config.read_text(), text)
 
     def test_opencode_uses_existing_json_without_creating_jsonc(self):
         self.configure()

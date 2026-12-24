@@ -5,6 +5,13 @@
 {{- if hasKey . "mbx" -}}
   {{- $_ := includeTemplate "mbx-settings.tmpl" (dict "mbx" .mbx) -}}
 {{- end -}}
+{{- if hasKey . "colima" -}}
+  {{- range $size := list .colima.cpu .colima.memory -}}
+    {{- if not (regexMatch `\A[1-9][0-9]*\z` (toString $size)) -}}
+      {{- fail "[data.colima] cpu and memory must be positive whole numbers." -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 # Repository tooling lives outside home/; ignore only unmanaged targets here.
 .DS_Store
 **/.DS_Store
