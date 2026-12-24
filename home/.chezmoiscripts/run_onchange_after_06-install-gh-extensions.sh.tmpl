@@ -24,14 +24,23 @@ if [ "$installed" = "$pin" ]; then
   exit 0
 fi
 
-# Keep the extension at the version its agent skill comes from. gh can't switch versions in place:
-# `install --force` ignores --pin. Check the release first so a network or auth problem keeps the old copy.
-if [ -n "$installed" ] && ! { gh release view "$pin" --repo github/gh-stack --json tagName >/dev/null && gh extension remove stack; }; then
-  echo "Keeping github/gh-stack $installed: could not switch to $pin. Resolve the gh error, then retry this script." >&2
+# Keep the extension at the version its agent skill comes from. `gh extension install --force` ignores --pin,
+# so set the installed copy aside, outside the folder gh lists, and put it back if the new install fails.
+data="${XDG_DATA_HOME:-$HOME/.local/share}/gh"
+current="$data/extensions/gh-stack"
+previous="$data/gh-stack.previous"
+if [ -n "$installed" ] && ! { rm -rf "$previous" && mv "$current" "$previous"; }; then
+  echo "Keeping github/gh-stack $installed: could not replace it with $pin. Retry this script." >&2
   exit 0
 fi
 
-if ! gh extension install github/gh-stack --pin "$pin"; then
-  echo "Could not install github/gh-stack. Check network access and gh authentication, then retry this script." >&2
+if gh extension install github/gh-stack --pin "$pin"; then
+  rm -rf "$previous"
+else
+  echo "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script." >&2
+  if [ -d "$previous" ]; then
+    rm -rf "$current" && mv "$previous" "$current" && echo "Restored the previous github/gh-stack." >&2
+  fi
 fi
+exit 0
 {{- end }}

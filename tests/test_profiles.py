@@ -530,30 +530,40 @@ signingMethod = "none"
         self.apply()
         self.assertEqual(p.read_text(), original)
 
+    @unittest.skipIf(os.name == "nt", "uses POSIX stubs")
     def test_gh_stack_follows_its_pin(self):
         pin = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]["ghStack"]
+        data = self.home / "data/gh"
+        current, previous = data / "extensions/gh-stack", data / "gh-stack.previous"
         stub = self.seed("bin/gh", """#!/bin/sh
-echo "$*" >> "$HOME/calls"
-case "$*" in
-  "extension list") cat "$HOME/extensions" ;;
-  "$FAIL"*) exit 1 ;;
+dir="$XDG_DATA_HOME/gh/extensions/gh-stack"
+case "$1 $2" in
+  "extension list")
+    printf 'gh local\\t\\t\\ngh other\\towner/gh-other\\tv1.0.0\\n'
+    [ ! -f "$dir/version" ] || printf 'gh stack\\tgithub/gh-stack\\t%s\\n' "$(cat "$dir/version")" ;;
+  "extension install")
+    echo "$*" >> "$HOME/installs"
+    mkdir "$dir" || exit 1
+    [ -z "$FAIL" ] || exit 1
+    echo "$5" > "$dir/version" ;;
+  *) exit 1 ;;
 esac
 """)
         stub.chmod(0o755)
-        view = f"release view {pin} --repo github/gh-stack --json tagName"
-        remove = "extension remove stack"
-        install = f"extension install github/gh-stack --pin {pin}"
-        other = "gh other\towner/gh-other\tv1.0.0\n"
+        # name, installed, set aside by an interrupted run, install fails, locked, expected version, installs
         cases = [
-            ("missing", other, "none", [install]),
-            ("no extensions", "", "none", [install]),
-            ("current", f"{other}gh stack\tgithub/gh-stack\t{pin}\n", "none", []),
-            ("outdated", f"gh stack\tgithub/gh-stack\tv0.0.1\n{other}", "none", [view, remove, install]),
-            ("release unavailable", "gh stack\tgithub/gh-stack\tv0.0.1\n", "release", [view]),
-            ("removal fails", "gh stack\tgithub/gh-stack\tv0.0.1\n", "extension remove", [view, remove]),
+            ("missing", None, None, False, False, pin, 1),
+            ("current", pin, None, False, False, pin, 0),
+            ("older", "v0.0.1", None, False, False, pin, 1),
+            ("newer", "v99.0.0", None, False, False, pin, 1),
+            ("install fails", "v0.0.1", None, True, False, "v0.0.1", 1),
+            ("nothing to restore", None, None, True, False, None, 1),
+            ("interrupted, then fails", None, "v0.0.1", True, False, "v0.0.1", 1),
+            ("interrupted, then works", None, "v0.0.1", False, False, pin, 1),
+            ("cannot move", "v0.0.1", None, False, True, "v0.0.1", 0),
         ]
-        shells = [("darwin", "sh", ["/bin/bash"])] if os.name != "nt" else []
-        if os.name != "nt" and shutil.which("pwsh"):
+        shells = [("darwin", "sh", ["/bin/bash"])]
+        if shutil.which("pwsh"):
             shells.append(("windows", "ps1", [shutil.which("pwsh"), "-NoProfile", "-File"]))
         for platform, extension, command in shells:
             self.platform = platform
@@ -562,14 +572,30 @@ esac
             script = self.seed(f"script.{extension}", self.chezmoi("execute-template", "-f", str(template)).stdout)
             # The PowerShell script joins PATH with semicolons, so keep the stub away from both ends.
             path = f"/nonexistent:{self.home / 'bin'}:/usr/bin:/bin:/nonexistent"
-            env = dict(os.environ, HOME=str(self.home), LOCALAPPDATA=str(self.home), MISE_DATA_DIR=str(self.home / "mise"), PATH=path)
-            for name, extensions, fail, expected in cases:
+            env = dict(os.environ, HOME=str(self.home), LOCALAPPDATA=str(self.home), XDG_DATA_HOME=str(self.home / "data"),
+                       MISE_DATA_DIR=str(self.home / "mise"), PATH=path)
+            for name, installed, aside, fail, locked, expected, installs in cases:
                 with self.subTest(shell=extension, case=name):
-                    self.seed("extensions", extensions)
-                    self.seed("calls", "")
-                    result = subprocess.run([*command, str(script)], env=dict(env, FAIL=fail), text=True, capture_output=True)
+                    shutil.rmtree(data, ignore_errors=True)
+                    current.parent.mkdir(parents=True)
+                    for folder, version in ((current, installed), (previous, aside)):
+                        if version:
+                            folder.mkdir()
+                            (folder / "version").write_text(version + "\n")
+                    self.seed("installs", "")
+                    if locked:
+                        current.parent.chmod(0o555)
+                    try:
+                        result = subprocess.run([*command, str(script)], env=dict(env, FAIL="1" if fail else ""),
+                                                text=True, capture_output=True)
+                    finally:
+                        current.parent.chmod(0o755)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual((self.home / "calls").read_text().splitlines(), ["extension list", *expected], result.stderr)
+                    version = current / "version"
+                    self.assertEqual(version.read_text().strip() if version.exists() else None, expected, result.stderr)
+                    self.assertFalse(previous.exists())
+                    calls = (self.home / "installs").read_text().splitlines()
+                    self.assertEqual(calls, [f"extension install github/gh-stack --pin {pin}"] * installs)
 
     def test_builder_bootstrap(self):
         self.platform = "darwin"

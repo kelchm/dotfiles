@@ -21,22 +21,35 @@ if ($installed -eq $pin) {
     exit 0
 }
 
+# Keep the extension at the version its agent skill comes from. `gh extension install --force` ignores --pin,
+# so set the installed copy aside, outside the folder gh lists, and put it back if the new install fails.
+$data = if ($env:XDG_DATA_HOME) { Join-Path $env:XDG_DATA_HOME "gh" } else { Join-Path $env:LOCALAPPDATA "GitHub CLI" }
+$current = Join-Path (Join-Path $data "extensions") "gh-stack"
+$previous = Join-Path $data "gh-stack.previous"
+if ($installed) {
+    try {
+        if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction Stop }
+        # Moving the folder fails as a whole when gh-stack is running, unlike `gh extension remove`.
+        [System.IO.Directory]::Move($current, $previous)
+    } catch {
+        Write-Warning "Keeping github/gh-stack ${installed}: could not replace it with $pin. Close any running gh stack, then retry this script. $_"
+        exit 0
+    }
+}
+
 $previousPromptDisabled = $env:GH_PROMPT_DISABLED
 try {
     $env:GH_PROMPT_DISABLED = "1"
-    # Keep the extension at the version its agent skill comes from. gh can't switch versions in place:
-    # `install --force` ignores --pin. Check the release first so a network or auth problem keeps the old copy.
-    if ($installed) {
-        gh release view $pin --repo github/gh-stack --json tagName | Out-Null
-        if ($LASTEXITCODE -eq 0) { gh extension remove stack }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Keeping github/gh-stack ${installed}: could not switch to $pin. Resolve the gh error, then retry this script."
-            exit 0
-        }
-    }
     gh extension install github/gh-stack --pin $pin
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Could not install github/gh-stack. Check network access and gh authentication, then retry this script."
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
+    } else {
+        Write-Warning "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script."
+        if (Test-Path -LiteralPath $previous) {
+            if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force }
+            [System.IO.Directory]::Move($previous, $current)
+            Write-Warning "Restored the previous github/gh-stack."
+        }
     }
 } finally {
     $env:GH_PROMPT_DISABLED = $previousPromptDisabled
