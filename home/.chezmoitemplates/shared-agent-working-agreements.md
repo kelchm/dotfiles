@@ -14,9 +14,13 @@
   - Before writing anything personal or private into a public repo, get the user's explicit confirmation, or suggest a private repo they name.
   - If you find saved harness memory, mention it and leave it in place. `harness-memory` covers sorting it.
 - For Rust builds, use plain `cargo` (which routes through `mbx` where enabled) instead of overriding `CARGO_TARGET_DIR` or `--target-dir` to scratch paths; keeping builds inside `mbx`'s managed targets preserves cache reuse and, on macOS machines with a dedicated excluded build volume, keeps churn out of Time Machine snapshots.
+{{- $colima := and (eq .chezmoi.os "darwin") .modules.tools (hasKey . "colima") }}
+{{- if $colima }}
 - On macOS, only launchd should start shared Colima. Before restarting, stopping, pruning or recreating it, check `docker --context colima ps` and `colima ssh -- uptime` with timeouts. Builds may only show up as load. If plain `docker` fails or hangs, run `launchctl kickstart -k gui/$(id -u)/io.kelch.colima` once and allow a minute. Copy out anything valuable. Unused images are pruned after 7 days even if rebuilt. Only add a profile for different settings and delete it that session with `colima delete <profile> --data --force`.
+{{- end }}
 - Kill by PID. Broad `pkill -f` patterns can end another agent's build.
-{{- if stat (joinPath .chezmoi.destDir "Development/Personal/home-lab/kubeconfig") }}
+{{- /* Docker on a Mac runs through Colima. */ -}}
+{{- if and (or (ne .chezmoi.os "darwin") $colima) (stat (joinPath .chezmoi.destDir "Development/Personal/home-lab/kubeconfig")) }}
 - Run Talos kernel, CUDA and other multi-GB arm64 builds one at a time with `KUBECONFIG=~/Development/Personal/home-lab/kubeconfig docker buildx build --builder spark`. Without `KUBECONFIG` the builder appears offline.
 {{- end }}
 - Before running, writing, or adapting SSH commands or scripts (even locally before live host access), consult `remote-hosts`. Never open rapid fresh SSH connections in a loop—repeated port-22 connections trip network IDS port-scan thresholds; batch steps into one `ssh` call, run bounded loops on the host, or multiplex with `-o ControlMaster=auto -o ControlPath=~/.ssh/cm-%C -o ControlPersist=5m`, audit copied or pre-written scripts before running them, and space post-reboot SSH probes at least 30s apart.

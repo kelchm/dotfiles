@@ -3,7 +3,7 @@
 set -eu
 [[ "$HOME" -ef '{{ replace "'" "'\\''" .chezmoi.destDir }}' ]] || exit 0
 
-{{ if and (eq .chezmoi.os "darwin") (lookPath "colima") -}}
+{{ if and (eq .chezmoi.os "darwin") (hasKey . "colima") (lookPath "colima") -}}
 domain="gui/$(id -u)"
 if launchctl print "$domain" >/dev/null 2>&1 && ! launchctl print "$domain/io.kelch.colima" >/dev/null 2>&1; then
   launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/io.kelch.colima.plist"

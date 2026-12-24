@@ -64,7 +64,7 @@ Changing `profile` alone does not reset persisted module choices. To adopt a new
 8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking check for APFS mount/quota, Time Machine exclusion, snapshots, and Spotlight indexing (it adds a `.metadata_never_index` marker when the volume holds only the cache).
 9. Load or reload the daily SQLite backup LaunchAgent `io.kelch.sqlite-daily-backup` via `launchctl bootout`/`bootstrap` (`tools`; macOS only; skips non-blockingly when `gui/<uid>` is inactive).
 10. Reconcile declarative macOS Time Machine exclusions from `~/.config/timemachine/exclusions.toml` via `tm-exclusions apply` (applies unprivileged sticky exclusions and prints missing `sudo tmutil` commands non-blockingly; `tools`; macOS only).
-11. Load the shared Colima LaunchAgent on macOS and register the Spark builder when available (`tools`, POSIX).
+11. Load the shared Colima LaunchAgent on Macs that declare `[data.colima]` and register the Spark builder when available (`tools`, POSIX).
 
 Set `bootstrap = false` to apply only configuration. `chezmoi apply --exclude scripts` also skips scripts for one invocation. Bootstrap scripts use `run_onchange_`; they run when their rendered contents change, rather than on every apply.
 
@@ -166,7 +166,17 @@ The `tools` module also deploys helpers alongside the core harnesses:
   If Spotlight has already indexed the volume, `sudo mdutil -X /Volumes/BuildCache` deletes the index after `-i off`; "error removing" lines are harmless when it ends with a count of files removed. The index can reach several GiB and `du` cannot see it without root.
 
   To check that builds of deleted checkouts really go away, build in a throwaway worktree, delete the worktree, and confirm with `mbx gc --dry-run` that its build is selected once it is older than `target.max_age`. Sweeps over budget remove the least recently used build first, so a deleted checkout's recent build can outlast an active one; clear it by hand with `mbx cache remove <deleted checkout path>`.
-- **Shared Colima VM (macOS)** starts at login under launchd. Before switching, wait for active builds to finish and stop any Homebrew service with `brew services stop colima`. With Colima and Docker installed, `chezmoi apply` loads the job in a GUI session. Later plist edits take effect at next login. If plain `docker` fails or hangs, check `docker --context colima ps` and `colima ssh -- uptime` for active work. Once idle, run `launchctl kickstart -k gui/$(id -u)/io.kelch.colima` and allow a minute. The job activates the default profile even after deletion.
+- **Shared Colima VM (macOS, opt-in)** starts at login under launchd on Macs that declare its size in `chezmoi.toml` (`chezmoi edit-config`):
+
+  ```toml
+  [data.colima]
+      cpu = 6
+      memory = 12 # GiB
+  ```
+
+  Without that section, a Mac gets no login job, VM defaults or agent instructions for Colima, even when Colima is installed. The sizes apply only when a VM is created. Removing the section leaves existing files in place; to stop using the job, run `launchctl bootout gui/$(id -u)/io.kelch.colima` and delete its plist.
+
+  Before switching, wait for active builds to finish and stop any Homebrew service with `brew services stop colima`. With Colima and Docker installed, `chezmoi apply` loads the job in a GUI session. Later plist edits take effect at next login. If plain `docker` fails or hangs, check `docker --context colima ps` and `colima ssh -- uptime` for active work. Once idle, run `launchctl kickstart -k gui/$(id -u)/io.kelch.colima` and allow a minute. The job activates the default profile even after deletion.
 - **Spark builds** require `~/Development/Personal/home-lab/kubeconfig`. With it, apply registers the remote Buildx builder `spark` (`tools`) and SSH host `spark-nix` (`git`). Run Talos kernel, CUDA and other large arm64 builds one at a time with `KUBECONFIG=~/Development/Personal/home-lab/kubeconfig docker buildx build --builder spark ...`. The SSH host sets its own kubeconfig for Nix builds.
 - **Shared hidden display (`~/.local/bin/hidden-display`, macOS only):** compiled from `~/.local/share/hidden-display/hidden-display.m` by bootstrap step 7 (or manually with `mkdir -p ~/.local/bin && clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics ~/.local/share/hidden-display/hidden-display.m -o ~/.local/bin/hidden-display`). Keeps one per-user virtual display alive across GUI test runs (`hidden-display ensure|status|stop`); the `gui-testing` skill documents when and how agents use it.
 - **macOS Time Machine exclusions & daily SQLite backups (`~/.config/timemachine/exclusions.toml`, `~/.local/bin/tm-exclusions`, `~/.local/bin/backup-sqlite-dbs.sh`, `~/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist`):** tracks documented Time Machine exclusions (`status`/`list`/`apply`/`audit`/`sizes`) and runs daily `zstd`-compressed SQLite backups into `~/Backups/sqlite-daily/` (newest 7 archives per database retained). See the [macOS backups guide](macos-backups.md) for setup and auditing.
