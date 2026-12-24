@@ -1,6 +1,6 @@
 # ~/.config/shell/env.sh — shared environment for sh-family shells (zsh, bash, sh)
 # on macOS and Linux. Windows uses PowerShell ($PROFILE) and never sources this.
-# Sourced by .zshenv / .profile / .bashrc / .bash_profile. fish has its own config.fish.
+# Sourced by .zshenv / .zprofile / .profile / .bashrc / .bash_profile. fish has its own config.fish.
 #
 # Rules: POSIX only (no arrays / `path=()`), quiet (no output — sourced by non-interactive
 # shells too), and idempotent (may be sourced multiple times per shell; must not grow or
