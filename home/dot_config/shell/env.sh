@@ -23,16 +23,16 @@ path_prepend() {
     unset _pp
 }
 
-# Homebrew — Apple Silicon mac (/opt/homebrew) or Linuxbrew. Detect the first prefix that
+# Homebrew — Apple Silicon mac, Intel mac, or Linuxbrew. Detect the first prefix that
 # exists; only fork `brew shellenv` when brew isn't already on PATH (keeps repeat shells
 # cheap while STILL recovering a bare/truncated PATH even if HOMEBREW_PREFIX was inherited).
 # Force the `bash` dialect: with no arg, brew guesses from the parent process / $SHELL and
 # can emit fish syntax into a POSIX shell (breaks under sandboxed agents where $SHELL=fish
 # and process detection fails). `bash` output is plain `export ...`, valid in zsh/bash/sh.
-for _brew in /opt/homebrew /home/linuxbrew/.linuxbrew "$HOME/.linuxbrew"; do
+for _brew in /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew "$HOME/.linuxbrew"; do
     [ -x "$_brew/bin/brew" ] || continue
     case ":$PATH:" in
-        *":$_brew/bin:"*) ;;                            # already on PATH — skip the fork
+        *":$_brew/bin:"*) export HOMEBREW_PREFIX="$_brew" ;;  # already on PATH — skip the fork
         *) eval "$("$_brew/bin/brew" shellenv bash)" ;;
     esac
     break
