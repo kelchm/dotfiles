@@ -530,6 +530,47 @@ signingMethod = "none"
         self.apply()
         self.assertEqual(p.read_text(), original)
 
+    def test_gh_stack_follows_its_pin(self):
+        pin = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]["ghStack"]
+        stub = self.seed("bin/gh", """#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+  "extension list") cat "$HOME/extensions" ;;
+  "$FAIL"*) exit 1 ;;
+esac
+""")
+        stub.chmod(0o755)
+        view = f"release view {pin} --repo github/gh-stack --json tagName"
+        remove = "extension remove stack"
+        install = f"extension install github/gh-stack --pin {pin}"
+        other = "gh other\towner/gh-other\tv1.0.0\n"
+        cases = [
+            ("missing", other, "none", [install]),
+            ("no extensions", "", "none", [install]),
+            ("current", f"{other}gh stack\tgithub/gh-stack\t{pin}\n", "none", []),
+            ("outdated", f"gh stack\tgithub/gh-stack\tv0.0.1\n{other}", "none", [view, remove, install]),
+            ("release unavailable", "gh stack\tgithub/gh-stack\tv0.0.1\n", "release", [view]),
+            ("removal fails", "gh stack\tgithub/gh-stack\tv0.0.1\n", "extension remove", [view, remove]),
+        ]
+        shells = [("darwin", "sh", ["/bin/bash"])] if os.name != "nt" else []
+        if os.name != "nt" and shutil.which("pwsh"):
+            shells.append(("windows", "ps1", [shutil.which("pwsh"), "-NoProfile", "-File"]))
+        for platform, extension, command in shells:
+            self.platform = platform
+            self.configure("standalone", bootstrap=True)
+            template = ROOT / f"home/.chezmoiscripts/run_onchange_after_06-install-gh-extensions.{extension}.tmpl"
+            script = self.seed(f"script.{extension}", self.chezmoi("execute-template", "-f", str(template)).stdout)
+            # The PowerShell script joins PATH with semicolons, so keep the stub away from both ends.
+            path = f"/nonexistent:{self.home / 'bin'}:/usr/bin:/bin:/nonexistent"
+            env = dict(os.environ, HOME=str(self.home), LOCALAPPDATA=str(self.home), MISE_DATA_DIR=str(self.home / "mise"), PATH=path)
+            for name, extensions, fail, expected in cases:
+                with self.subTest(shell=extension, case=name):
+                    self.seed("extensions", extensions)
+                    self.seed("calls", "")
+                    result = subprocess.run([*command, str(script)], env=dict(env, FAIL=fail), text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((self.home / "calls").read_text().splitlines(), ["extension list", *expected], result.stderr)
+
     def test_builder_bootstrap(self):
         self.platform = "darwin"
         self.configure("standalone", bootstrap=True, extra=COLIMA)

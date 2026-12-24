@@ -14,16 +14,27 @@ if ($LASTEXITCODE -ne 0) {
     exit 0
 }
 
-if ($extensions -and ($extensions | Where-Object { ($_.Trim() -split '\s+')[2] -eq 'github/gh-stack' })) {
-    Write-Host "github/gh-stack is already installed; leaving it unchanged."
+$pin = "{{ .dotfiles.pins.ghStack }}"
+$installed = $extensions | Where-Object { $_ -match '\sgithub/gh-stack\s+(\S+)' } | ForEach-Object { $Matches[1] }
+if ($installed -eq $pin) {
+    Write-Host "github/gh-stack $pin is already installed."
     exit 0
 }
 
-# Pin new installs; preserve extensions the owner has already installed.
 $previousPromptDisabled = $env:GH_PROMPT_DISABLED
 try {
     $env:GH_PROMPT_DISABLED = "1"
-    gh extension install github/gh-stack --pin {{ .dotfiles.pins.ghStack }}
+    # Keep the extension at the version its agent skill comes from. gh can't switch versions in place:
+    # `install --force` ignores --pin. Check the release first so a network or auth problem keeps the old copy.
+    if ($installed) {
+        gh release view $pin --repo github/gh-stack --json tagName | Out-Null
+        if ($LASTEXITCODE -eq 0) { gh extension remove stack }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Keeping github/gh-stack ${installed}: could not switch to $pin. Resolve the gh error, then retry this script."
+            exit 0
+        }
+    }
+    gh extension install github/gh-stack --pin $pin
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Could not install github/gh-stack. Check network access and gh authentication, then retry this script."
     }

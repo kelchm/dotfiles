@@ -16,13 +16,22 @@ if ! extensions=$(gh extension list); then
   exit 0
 fi
 
-if printf '%s\n' "$extensions" | awk '$3 == "github/gh-stack" { found = 1 } END { exit !found }'; then
-  echo "github/gh-stack is already installed; leaving it unchanged."
+export GH_PROMPT_DISABLED=1
+pin="{{ .dotfiles.pins.ghStack }}"
+installed=$(printf '%s\n' "$extensions" | awk '$3 == "github/gh-stack" { print $4 }')
+if [ "$installed" = "$pin" ]; then
+  echo "github/gh-stack $pin is already installed."
   exit 0
 fi
 
-# Pin new installs; preserve extensions the owner has already installed.
-if ! GH_PROMPT_DISABLED=1 gh extension install github/gh-stack --pin {{ .dotfiles.pins.ghStack }}; then
+# Keep the extension at the version its agent skill comes from. gh can't switch versions in place:
+# `install --force` ignores --pin. Check the release first so a network or auth problem keeps the old copy.
+if [ -n "$installed" ] && ! { gh release view "$pin" --repo github/gh-stack --json tagName >/dev/null && gh extension remove stack; }; then
+  echo "Keeping github/gh-stack $installed: could not switch to $pin. Resolve the gh error, then retry this script." >&2
+  exit 0
+fi
+
+if ! gh extension install github/gh-stack --pin "$pin"; then
   echo "Could not install github/gh-stack. Check network access and gh authentication, then retry this script." >&2
 fi
 {{- end }}
