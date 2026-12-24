@@ -19,16 +19,17 @@ fi
 export GH_PROMPT_DISABLED=1
 pin="{{ .dotfiles.pins.ghStack }}"
 installed=$(printf '%s\n' "$extensions" | awk '$3 == "github/gh-stack" { print $4 }')
+data="${XDG_DATA_HOME:-$HOME/.local/share}/gh"
+current="$data/extensions/gh-stack"
+previous="$data/gh-stack.previous"
 if [ "$installed" = "$pin" ]; then
+  rm -rf "$previous"
   echo "github/gh-stack $pin is already installed."
   exit 0
 fi
 
 # Keep the extension at the version its agent skill comes from. `gh extension install --force` ignores --pin,
 # so set the installed copy aside, outside the folder gh lists, and put it back if the new install fails.
-data="${XDG_DATA_HOME:-$HOME/.local/share}/gh"
-current="$data/extensions/gh-stack"
-previous="$data/gh-stack.previous"
 if [ -n "$installed" ] && ! { rm -rf "$previous" && mv "$current" "$previous"; }; then
   echo "Keeping github/gh-stack $installed: could not replace it with $pin. Retry this script." >&2
   exit 0

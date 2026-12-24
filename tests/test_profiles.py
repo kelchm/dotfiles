@@ -554,6 +554,7 @@ esac
         cases = [
             ("missing", None, None, False, False, pin, 1),
             ("current", pin, None, False, False, pin, 0),
+            ("current with leftovers", pin, "v0.0.1", False, False, pin, 0),
             ("older", "v0.0.1", None, False, False, pin, 1),
             ("newer", "v99.0.0", None, False, False, pin, 1),
             ("install fails", "v0.0.1", None, True, False, "v0.0.1", 1),
