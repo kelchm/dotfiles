@@ -16,13 +16,33 @@ if ! extensions=$(gh extension list); then
   exit 0
 fi
 
-if printf '%s\n' "$extensions" | awk '$3 == "github/gh-stack" { found = 1 } END { exit !found }'; then
-  echo "github/gh-stack is already installed; leaving it unchanged."
+export GH_PROMPT_DISABLED=1
+pin="{{ .dotfiles.pins.ghStack }}"
+installed=$(printf '%s\n' "$extensions" | awk '$3 == "github/gh-stack" { print $4 }')
+data="${XDG_DATA_HOME:-$HOME/.local/share}/gh"
+current="$data/extensions/gh-stack"
+previous="$data/gh-stack.previous"
+if [ "$installed" = "$pin" ]; then
+  rm -rf "$previous" || true
+  echo "github/gh-stack $pin is already installed."
   exit 0
 fi
 
-# Pin new installs; preserve extensions the owner has already installed.
-if ! GH_PROMPT_DISABLED=1 gh extension install github/gh-stack --pin {{ .dotfiles.pins.ghStack }}; then
-  echo "Could not install github/gh-stack. Check network access and gh authentication, then retry this script." >&2
+# Keep the extension at the version its agent skill comes from. `gh extension install --force` ignores --pin,
+# so set the installed copy aside, outside the folder gh lists, and put it back if the new install fails.
+if [ -n "$installed" ] && ! { rm -rf "$previous" && mv "$current" "$previous"; }; then
+  echo "Keeping github/gh-stack $installed: could not replace it with $pin. Retry this script." >&2
+  exit 0
 fi
+
+if gh extension install github/gh-stack --pin "$pin"; then
+  rm -rf "$previous" || true
+else
+  echo "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script." >&2
+  # Restore only what this run set aside; any other leftover may be incomplete.
+  if [ -n "$installed" ]; then
+    rm -rf "$current" && mv "$previous" "$current" && echo "Restored the previous github/gh-stack." >&2
+  fi
+fi
+exit 0
 {{- end }}

@@ -530,6 +530,80 @@ signingMethod = "none"
         self.apply()
         self.assertEqual(p.read_text(), original)
 
+    @unittest.skipIf(os.name == "nt", "uses POSIX stubs")
+    def test_gh_stack_follows_its_pin(self):
+        pin = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["pins"]["ghStack"]
+        data = self.home / "data/gh"
+        current, previous = data / "extensions/gh-stack", data / "gh-stack.previous"
+        stub = self.seed("bin/gh", """#!/bin/sh
+dir="$XDG_DATA_HOME/gh/extensions/gh-stack"
+case "$1 $2" in
+  "extension list")
+    printf 'gh local\\t\\t\\ngh other\\towner/gh-other\\tv1.0.0\\n'
+    [ ! -s "$dir/version" ] || printf 'gh stack\\tgithub/gh-stack\\t%s\\n' "$(cat "$dir/version")" ;;
+  "extension install")
+    echo "$*" >> "$HOME/installs"
+    mkdir "$dir" || exit 1
+    [ -z "$FAIL" ] || exit 1
+    echo "$5" > "$dir/version" ;;
+  *) exit 1 ;;
+esac
+""")
+        stub.chmod(0o755)
+        # name, installed ("" is unrecognized), leftover copy, install fails, locked folder, expected version, installs
+        cases = [
+            ("missing", None, None, False, None, pin, 1),
+            ("missing with leftovers", None, "v0.0.1", False, None, pin, 1),
+            ("current", pin, None, False, None, pin, 0),
+            ("current with leftovers", pin, "v0.0.1", False, None, pin, 0),
+            ("current with stuck leftovers", pin, "v0.0.1", False, previous, pin, 0),
+            ("older", "v0.0.1", None, False, None, pin, 1),
+            ("newer", "v99.0.0", None, False, None, pin, 1),
+            ("install fails", "v0.0.1", None, True, None, "v0.0.1", 1),
+            ("install fails with leftovers", "v0.0.2", "v0.0.1", True, None, "v0.0.2", 1),
+            ("leftovers are not restored", None, "v0.0.1", True, None, None, 1),
+            ("unrecognized copy is kept", "", "v0.0.1", True, None, "", 1),
+            ("cannot move", "v0.0.1", None, False, current.parent, "v0.0.1", 0),
+            ("cannot clear leftovers", "v0.0.2", "v0.0.1", False, previous, "v0.0.2", 0),
+        ]
+        shells = [("darwin", "sh", ["/bin/bash"])]
+        if shutil.which("pwsh"):
+            shells.append(("windows", "ps1", [shutil.which("pwsh"), "-NoProfile", "-File"]))
+        for platform, extension, command in shells:
+            self.platform = platform
+            self.configure("standalone", bootstrap=True)
+            template = ROOT / f"home/.chezmoiscripts/run_onchange_after_06-install-gh-extensions.{extension}.tmpl"
+            script = self.seed(f"script.{extension}", self.chezmoi("execute-template", "-f", str(template)).stdout)
+            # The PowerShell script joins PATH with semicolons, so keep the stub away from both ends.
+            path = f"/nonexistent:{self.home / 'bin'}:/usr/bin:/bin:/nonexistent"
+            env = dict(os.environ, HOME=str(self.home), LOCALAPPDATA=str(self.home), XDG_DATA_HOME=str(self.home / "data"),
+                       MISE_DATA_DIR=str(self.home / "mise"), PATH=path)
+            for name, installed, aside, fail, locked, expected, installs in cases:
+                with self.subTest(shell=extension, case=name):
+                    shutil.rmtree(data, ignore_errors=True)
+                    current.parent.mkdir(parents=True)
+                    for folder, version in ((current, installed), (previous, aside)):
+                        if version is not None:
+                            folder.mkdir()
+                            (folder / "version").write_text(version)
+                    self.seed("installs", "")
+                    if locked:
+                        locked.chmod(0o555)
+                    try:
+                        result = subprocess.run([*command, str(script)], env=dict(env, FAIL="1" if fail else ""),
+                                                text=True, capture_output=True)
+                    finally:
+                        stuck = previous.exists()
+                        if locked:
+                            locked.chmod(0o755)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    version = current / "version"
+                    self.assertEqual(version.read_text().strip() if version.exists() else None, expected, result.stderr)
+                    # Leftovers outlast a run only when they are stuck or nothing was installed.
+                    self.assertEqual(stuck, locked == previous or (fail and not installed and aside is not None))
+                    calls = (self.home / "installs").read_text().splitlines()
+                    self.assertEqual(calls, [f"extension install github/gh-stack --pin {pin}"] * installs)
+
     def test_builder_bootstrap(self):
         self.platform = "darwin"
         self.configure("standalone", bootstrap=True, extra=COLIMA)

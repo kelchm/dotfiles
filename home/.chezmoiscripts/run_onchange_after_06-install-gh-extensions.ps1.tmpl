@@ -14,19 +14,49 @@ if ($LASTEXITCODE -ne 0) {
     exit 0
 }
 
-if ($extensions -and ($extensions | Where-Object { ($_.Trim() -split '\s+')[2] -eq 'github/gh-stack' })) {
-    Write-Host "github/gh-stack is already installed; leaving it unchanged."
+$pin = "{{ .dotfiles.pins.ghStack }}"
+$installed = $extensions | Where-Object { $_ -match '\sgithub/gh-stack\s+(\S+)' } | ForEach-Object { $Matches[1] }
+$data = if ($env:XDG_DATA_HOME) { Join-Path $env:XDG_DATA_HOME "gh" } else { Join-Path $env:LOCALAPPDATA "GitHub CLI" }
+$current = Join-Path (Join-Path $data "extensions") "gh-stack"
+$previous = Join-Path $data "gh-stack.previous"
+# A copy that was running when it was replaced can't be deleted until it exits, so clean up on a later run too.
+function Remove-Previous { Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue }
+if ($installed -eq $pin) {
+    Remove-Previous
+    Write-Host "github/gh-stack $pin is already installed."
     exit 0
 }
 
-# Pin new installs; preserve extensions the owner has already installed.
+# Keep the extension at the version its agent skill comes from. `gh extension install --force` ignores --pin,
+# so set the installed copy aside, outside the folder gh lists, and put it back if the new install fails.
+if ($installed) {
+    try {
+        if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction Stop }
+        # Unlike `gh extension remove`, a move either works or leaves the copy untouched when files are in use.
+        [System.IO.Directory]::Move($current, $previous)
+    } catch {
+        Write-Warning "Keeping github/gh-stack ${installed}: could not replace it with $pin. Close any running gh stack, then retry this script. $_"
+        exit 0
+    }
+}
+
 $previousPromptDisabled = $env:GH_PROMPT_DISABLED
 try {
     $env:GH_PROMPT_DISABLED = "1"
-    gh extension install github/gh-stack --pin {{ .dotfiles.pins.ghStack }}
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Could not install github/gh-stack. Check network access and gh authentication, then retry this script."
+    gh extension install github/gh-stack --pin $pin
+    if ($LASTEXITCODE -eq 0) {
+        Remove-Previous
+    } else {
+        Write-Warning "Could not install github/gh-stack $pin. Check network access and gh authentication, then retry this script."
+        # Restore only what this run set aside; any other leftover may be incomplete.
+        if ($installed) {
+            if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force -ErrorAction Stop }
+            [System.IO.Directory]::Move($previous, $current)
+            Write-Warning "Restored the previous github/gh-stack."
+        }
     }
+} catch {
+    Write-Warning "Could not restore github/gh-stack; the previous copy is in $previous. $_"
 } finally {
     $env:GH_PROMPT_DISABLED = $previousPromptDisabled
 }
