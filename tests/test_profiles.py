@@ -853,6 +853,27 @@ esac
         self.assertEqual(p.read_bytes(), first)
         self.assertEqual(p.read_text().count("# BEGIN dotfiles: personal Git configuration"), 1)
 
+    def test_global_gitignore_adds_local_mise_files_and_keeps_machine_lines(self):
+        self.configure()
+        self.apply()
+        p = self.home / ".config/git/ignore"
+        self.assertEqual(p.read_text(), "mise.local.*\nmise.*.local.*\n")
+
+        p.write_text("**/.claude/settings.local.json\nmise.local.*")
+        self.apply()
+        self.assertEqual(p.read_text(), "**/.claude/settings.local.json\nmise.local.*\nmise.*.local.*\n")
+        self.apply()
+        self.assertEqual(p.read_text().count("mise.local.*"), 1)
+
+        repo = self.base / "repo"
+        subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+        env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"))
+        for name, ignored in [("mise.local.toml", True), ("mise.local.lock", True), ("mise.dev.local.toml", True),
+                              ("mise.toml", False), ("mise.lock", False)]:
+            with self.subTest(name=name):
+                result = subprocess.run(["git", "-C", str(repo), "check-ignore", name], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, ignored)
+
     def test_windows_does_not_append_a_duplicate_credential_helper(self):
         self.platform = "windows"
         self.configure("standalone")

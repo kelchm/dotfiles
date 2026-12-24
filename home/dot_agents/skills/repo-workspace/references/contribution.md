@@ -1,6 +1,6 @@
 # Contribution checkouts
 
-Read this when setting up or normalizing a Contribute checkout, starting a contribution worktree, publishing a contribution, or choosing Actions settings for a fork.
+Read this when setting up or normalizing a Contribute checkout, starting a contribution worktree, adding a build tool to one, publishing a contribution, or choosing Actions settings for a fork.
 
 ## Git settings
 
@@ -39,6 +39,16 @@ An audit of a fork's Actions is read-only. Changing its settings is a separate s
 - A dependent stack layer starts from its actual parent branch. Use the `gh-stack` skill.
 - T3's `startFromOrigin=true` does not always mean `origin`. According to T3 source, it follows the selected local branch's configured tracking remote, or an explicitly remote-qualified ref, and falls back to `origin` only when neither applies. For an independent contribution, request `upstream/<target>` explicitly with `startFromOrigin=true` where the native surface allows it. Don't rely on the environment's `newWorktreesStartFromOrigin` default being applied to a native request. A local branch literally named `upstream/<target>` would shadow the remote ref. For a stack layer, use the parent branch with `startFromOrigin=false` so its local commits are kept.
 - Before the first edit in a new worktree, confirm its base. For an independent contribution, `git rev-parse HEAD` must equal `git rev-parse upstream/<target>` right after a fresh `git fetch upstream`. For a stack layer, HEAD must equal the parent branch's SHA, captured when you chose it. If the base is wrong, stop and fix it. Don't build on it.
+
+## Build tools
+
+Use the project's own tool setup if it has one. For a tool it leaves to you, when this machine lacks it or has too old a version, pin it in an uncommitted `mise.local.toml` rather than installing it globally:
+
+```sh
+mise use --path mise.local.toml conda:bison@3.8.2
+```
+
+Keep `--path`: without it, mise writes a `mise.toml` that shows up in the contribution. The dotfiles' global gitignore covers `mise.local.toml`. New worktrees don't get the file, so copy it into the ones that need it. Older Unix tools such as bison and flex need mise's `conda:` backend.
 
 ## Publishing
 

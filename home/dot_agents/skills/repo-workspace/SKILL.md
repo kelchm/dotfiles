@@ -1,6 +1,6 @@
 ---
 name: repo-workspace
-description: Decide where a repository checkout lives (Personal, Contribute, or Reference, alone or inside a workspace folder), how contribution remotes, forks, and worktrees are set up, and whether it gets a T3 project; audit, move, or retire checkouts without losing work or T3 history. Use before cloning or forking a repository, creating or renaming a T3 project, starting or publishing upstream contribution work, or moving, reorganizing, or cleaning up checkouts and worktrees. Ordinary work in an established checkout does not need it.
+description: Decide where a repository checkout lives (Personal, Contribute, or Reference, alone or inside a workspace folder), how contribution remotes, forks, and worktrees are set up, and whether it gets a T3 project; audit, move, or retire checkouts without losing work or T3 history. Use before cloning or forking a repository, creating or renaming a T3 project, starting or publishing upstream contribution work, installing a build tool for someone else's project, or moving, reorganizing, or cleaning up checkouts and worktrees. Ordinary work in an established checkout does not need it.
 ---
 
 # Repository workspaces
@@ -28,7 +28,7 @@ Layout:
 
 ## Remotes and publication
 
-- **Contribute**: `origin` is the user's publishing fork. `upstream` is the verified contribution target, with pushes disabled. The baseline branch tracks the target's actual branch on `upstream`. Topics start from freshly fetched `upstream/<target>` without tracking it. For settings, worktree creation, and the first publication, read [references/contribution.md](references/contribution.md).
+- **Contribute**: `origin` is the user's publishing fork. `upstream` is the verified contribution target, with pushes disabled. The baseline branch tracks the target's actual branch on `upstream`. Topics start from freshly fetched `upstream/<target>` without tracking it. For settings, worktree creation, build tools the project needs, and the first publication, read [references/contribution.md](references/contribution.md).
 - **Personal**: `origin` is the maintained repository, and the baseline tracks its maintained line. An `upstream` remote for the ancestral project is optional. Never point a downstream's maintained branch at `upstream` just because GitHub calls it a fork.
 - Verify a contribution target against GitHub's fork-parent metadata and the task. A configured `upstream` remote is evidence, not proof.
 - Forking is normal once contribution publication is authorized. Local-only, no-fork, and no-push instructions mean no fork, push, or PR. Setup, a project title, or a directory never grants publication authority.

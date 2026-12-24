@@ -1,3 +1,3 @@
-# .zprofile is sourced only for login zsh shells.
-# fish is the login shell, so zsh is always a non-login child and this never runs.
-# PATH/env setup lives in .zshenv (always sourced) instead.
+# .zprofile is sourced only for login zsh shells, after .zshenv and /etc/zprofile.
+# macOS's /etc/zprofile moves the system directories to the front of PATH, so set it again.
+[ -f "$HOME/.config/shell/env.sh" ] && . "$HOME/.config/shell/env.sh"

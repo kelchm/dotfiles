@@ -1,0 +1,9 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Add the shared patterns and keep the lines each machine already has. */ -}}
+{{- $ignore := .chezmoi.stdin -}}
+{{- if and $ignore (not (hasSuffix "\n" $ignore)) }}{{ $ignore = print $ignore "\n" }}{{ end -}}
+{{- $lines := splitList "\n" ($ignore | replace "\r\n" "\n") -}}
+{{- range list "mise.local.*" "mise.*.local.*" -}}
+  {{- if not (has . $lines) }}{{ $ignore = print $ignore . "\n" }}{{ end -}}
+{{- end -}}
+{{ $ignore -}}

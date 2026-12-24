@@ -141,6 +141,8 @@ jobs:
             plutil -lint "$HOME/Library/LaunchAgents/io.kelch.sqlite-daily-backup.plist"
             test -x "$HOME/.local/share/mise/command-wrappers/bin/cargo"
             test "$(zsh -c 'command -v cargo')" = "$HOME/.local/share/mise/command-wrappers/bin/cargo"
+            # macOS reorders PATH for login shells.
+            test "$(zsh -lc 'print -r -- $path[1]')" = "$HOME/.local/bin"
             if "$HOME/.local/bin/hidden-display" status; then
               echo "expected hidden-display status to fail before ensure" >&2
               exit 1
