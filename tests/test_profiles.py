@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHEZMOI = os.environ.get("CHEZMOI") or shutil.which("chezmoi")
 DEFAULTS = tomllib.loads((ROOT / "home/.chezmoidata.toml").read_text())["dotfiles"]["profiles"]
 MODULES = tuple(DEFAULTS["standalone"])
+COLIMA = "[data.colima]\ncpu = 4\nmemory = 8\n"
 
 
 class Profiles(unittest.TestCase):
@@ -530,7 +531,7 @@ signingMethod = "none"
 
     def test_builder_bootstrap(self):
         self.platform = "darwin"
-        self.configure("standalone", bootstrap=True)
+        self.configure("standalone", bootstrap=True, extra=COLIMA)
         script = ROOT / "home/.chezmoiscripts/run_onchange_after_11-configure-builders.sh.tmpl"
         bins = self.home / "bin"
         for cmd in ("colima", "launchctl", "docker"):
@@ -560,10 +561,47 @@ esac
         self.assertNotRegex(run(), "bootstrap|create")
         (bins / "docker").unlink()
         self.assertNotIn("docker", run())
+        # An installed Colima alone never starts a VM.
+        (self.home / "exists").unlink()
+        self.assertIn("bootstrap", run())
+        self.configure("standalone", bootstrap=True)
+        self.assertEqual(run(), "")
+
+    def test_colima_is_opt_in_per_mac(self):
+        plist = "Library/LaunchAgents/io.kelch.colima.plist"
+        template = ".colima/_templates/default.yaml"
+        self.seed("Development/Personal/home-lab/kubeconfig", "")
+        for platform in ("darwin", "linux", "windows"):
+            for extra in ("", COLIMA):
+                with self.subTest(platform=platform, declared=bool(extra)):
+                    self.platform = platform
+                    self.configure("standalone", extra=extra)
+                    expected = platform == "darwin" and bool(extra)
+                    managed = self.chezmoi("managed").stdout.splitlines()
+                    self.assertEqual(plist in managed, expected)
+                    self.assertEqual(template in managed, expected)
+                    agents = self.chezmoi("cat", str(self.home / ".codex/AGENTS.md")).stdout
+                    self.assertEqual("shared Colima" in agents, expected)
+                    self.assertEqual("--builder spark" in agents, expected or platform != "darwin")
+                    self.assertIn("Kill by PID", agents)
+
+        self.platform = "darwin"
+        self.configure("standalone", extra=COLIMA)
+        self.chezmoi("init")
+        self.assertEqual(tomllib.loads(self.config.read_text())["data"]["colima"], {"cpu": 4, "memory": 8})
+        config = self.chezmoi("cat", str(self.home / template)).stdout.splitlines()
+        for line in ("cpu: 4", "memory: 8", "disk: 60", "runtime: docker", "mounts: []"):
+            self.assertIn(line, config)
+
+        # A partial declaration fails rather than guessing a size.
+        self.configure("standalone", extra="[data.colima]\ncpu = 4\n")
+        result = self.chezmoi("cat", str(self.home / template), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("memory", result.stderr)
 
     def test_spark_requires_local_kubeconfig(self):
         self.platform = "darwin"
-        self.configure("standalone", sshAgent="1password", bootstrap=True)
+        self.configure("standalone", sshAgent="1password", bootstrap=True, extra=COLIMA)
         original = "ServerAliveInterval 30\nHost *\n    User local\n"
         config = self.seed(".ssh/config", original)
         self.apply()
@@ -879,14 +917,7 @@ esac
                     expect_darwin = platform == "darwin" and tools_enabled
                     expect_mbx = tools_enabled and not (platform == "darwin" and arch != "arm64")
                     self.assertEqual(".config/mise/conf.d/mbx.toml" in managed, expect_mbx)
-                    self.assertEqual("Library/LaunchAgents/io.kelch.colima.plist" in managed, expect_darwin)
-                    template = ".colima/_templates/default.yaml"
-                    self.assertEqual(template in managed, expect_darwin)
-                    if expect_darwin:
-                        config = self.chezmoi("cat", str(self.home / template)).stdout.splitlines()
-                        self.assertIn("disk: 60", config)
-                        self.assertIn("runtime: docker", config)
-                        self.assertIn("mounts: []", config)
+                    self.assertFalse(any("colima" in target for target in managed))
                     self.assertEqual(".local/share/hidden-display/hidden-display.m" in managed, expect_darwin)
                     self.assertEqual(".local/bin" in managed, expect_darwin)
                     self.assertNotIn(".local/bin/python3.cmd", managed)

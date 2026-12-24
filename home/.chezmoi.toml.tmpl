@@ -34,3 +34,7 @@ sourceDir = {{ .chezmoi.workingTree | quote }}
 
 {{ regexReplaceAll `\A\[data\]\r?\n` (dict "data" (dict "mbx" .mbx) | toToml) "" -}}
 {{- end }}
+{{- if hasKey . "colima" }}
+
+{{ regexReplaceAll `\A\[data\]\r?\n` (dict "data" (dict "colima" .colima) | toToml) "" -}}
+{{- end }}

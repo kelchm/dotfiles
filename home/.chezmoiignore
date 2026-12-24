@@ -55,3 +55,9 @@
 {{ if and (eq .chezmoi.os "darwin") (ne .chezmoi.arch "arm64") }}
 .config/mise/conf.d/mbx.toml
 {{ end }}
+{{- /* Colima is set up only on Macs that declare [data.colima]. */ -}}
+{{ if not (hasKey . "colima") }}
+.colima
+.colima/**
+Library/LaunchAgents/io.kelch.colima.plist
+{{ end }}
