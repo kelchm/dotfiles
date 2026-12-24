@@ -23,24 +23,23 @@ path_prepend() {
     unset _pp
 }
 
-# Homebrew — Apple Silicon mac, Intel mac, or Linuxbrew. Detect the first prefix that
+# Homebrew — Apple Silicon mac (/opt/homebrew) or Linuxbrew. Detect the first prefix that
 # exists; only fork `brew shellenv` when brew isn't already on PATH (keeps repeat shells
 # cheap while STILL recovering a bare/truncated PATH even if HOMEBREW_PREFIX was inherited).
 # Force the `bash` dialect: with no arg, brew guesses from the parent process / $SHELL and
 # can emit fish syntax into a POSIX shell (breaks under sandboxed agents where $SHELL=fish
 # and process detection fails). `bash` output is plain `export ...`, valid in zsh/bash/sh.
-for _brew in /opt/homebrew /usr/local /home/linuxbrew/.linuxbrew "$HOME/.linuxbrew"; do
+for _brew in /opt/homebrew /home/linuxbrew/.linuxbrew "$HOME/.linuxbrew"; do
     [ -x "$_brew/bin/brew" ] || continue
     case ":$PATH:" in
-        *":$_brew/bin:"*) export HOMEBREW_PREFIX="$_brew" ;;  # already on PATH — skip the fork
+        *":$_brew/bin:"*) ;;                            # already on PATH — skip the fork
         *) eval "$("$_brew/bin/brew" shellenv bash)" ;;
     esac
     break
 done
 unset _brew
 
-# Precedence (highest first): ~/.local/bin > mise command-wrappers > mise shims > cargo >
-# unlinked brew formulae > brew > system.
+# Precedence (highest first): ~/.local/bin > mise command-wrappers > mise shims > cargo > brew > system.
 # Listed low-to-high because path_prepend moves each to the front.
 #
 # Rust: cargo/rustc resolve via mise's command-wrappers (when configured, e.g. mbx)
@@ -48,17 +47,7 @@ unset _brew
 # (cargo -> rustup, ...) plus `cargo install` binaries — kept below mise so wrappers and
 # per-repo rust-toolchain.toml switching stay authoritative. (We deliberately don't source
 # rustup's ~/.cargo/env.)
-#
-# Homebrew doesn't link bison, curl, make or sqlite over Apple's copies, so add their own
-# bin dirs. Keep this list in step with config.fish.
-if [ -n "${HOMEBREW_PREFIX:-}" ]; then
-    path_prepend "$HOMEBREW_PREFIX/sbin"
-    path_prepend "$HOMEBREW_PREFIX/bin"
-    path_prepend "$HOMEBREW_PREFIX/opt/bison/bin"
-    path_prepend "$HOMEBREW_PREFIX/opt/curl/bin"
-    path_prepend "$HOMEBREW_PREFIX/opt/make/libexec/gnubin"
-    path_prepend "$HOMEBREW_PREFIX/opt/sqlite/bin"
-fi
+[ -n "${HOMEBREW_PREFIX:-}" ] && { path_prepend "$HOMEBREW_PREFIX/sbin"; path_prepend "$HOMEBREW_PREFIX/bin"; }
 path_prepend "$HOME/.cargo/bin"
 path_prepend "$HOME/.local/share/mise/shims"
 path_prepend "$HOME/.local/share/mise/command-wrappers/bin"
