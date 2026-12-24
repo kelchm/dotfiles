@@ -9,6 +9,7 @@ brew "zstd"
 brew "bash"
 brew "bind" # dig, host, nslookup
 brew "git"
+brew "jq"
 brew "nano" # Apple's nano is pico
 brew "rsync"
 
