@@ -59,7 +59,7 @@ Changing `profile` alone does not reset persisted module choices. To adopt a new
 3. Seed the macOS keychain token (`tools`; requires 1Password CLI access).
 4. Select Fish as the macOS login shell (`shell`; may require sudo).
 5. Remove legacy RTK hooks, global tool requests, and installations (`agents`; macOS/Windows only).
-6. Install `github/gh-stack` if missing (`tools`), pinned to v0.2.0.
+6. Install `github/gh-stack` if missing (`tools`), at the version pinned in `.chezmoidata.toml`.
 7. Build and install `~/.local/bin/hidden-display` from `~/.local/share/hidden-display/hidden-display.m` (`tools`; macOS only, requires Xcode Command Line Tools).
 8. Apply optional per-machine `[data.mbx]` settings via `mbx settings set` (`tools`; skipped on Intel macOS) and, on macOS when `cache_dir` is under `/Volumes/<Name>`, run a non-blocking check for APFS mount/quota, Time Machine exclusion, snapshots, and Spotlight indexing (it adds a `.metadata_never_index` marker when the volume holds only the cache).
 9. Load or reload the daily SQLite backup LaunchAgent `io.kelch.sqlite-daily-backup` via `launchctl bootout`/`bootstrap` (`tools`; macOS only; skips non-blockingly when `gui/<uid>` is inactive).
@@ -71,7 +71,7 @@ Set `bootstrap = false` to apply only configuration. `chezmoi apply --exclude sc
 GitHub extension installation reports problems and lets apply continue. After fixing the problem, retry with:
 
 ```bash
-mise exec -- gh extension install github/gh-stack --pin v0.2.0
+mise exec -- gh extension install github/gh-stack --pin "$(chezmoi execute-template '{{ .dotfiles.pins.ghStack }}')"
 ```
 
 Existing gh-stack installations are preserved. Updating an existing installation/pin is a separate manual action.

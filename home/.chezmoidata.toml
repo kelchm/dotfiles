@@ -160,10 +160,16 @@ posix = [
 ]
 
 [dotfiles.pins]
+# Renovate updates each value below a `renovate:` comment.
+# renovate: datasource=github-releases depName=cli/cli extractVersion=^v(?<version>.+)$
+gh = "2.101.0"
 # github/gh-stack release for the gh extension, and that tag's commit for its agent skill.
+# renovate: datasource=github-tags depName=github/gh-stack
 ghStack = "v0.2.0"
 ghStackCommit = "d4ab7ab47e5b3e3708a27c8c42abcdf4bc321419"
 # REA is an optional analysis driver; its workflow skill is maintained locally.
+# renovate: datasource=npm depName=rea-agents
 rea = "6.8.0"
 # Mr. Boxington (`mbx`) for shared Rust build caching across worktrees.
+# renovate: datasource=github-releases depName=jdx/mr-boxington extractVersion=^v(?<version>.+)$
 mrBoxington = "2.5.1"
