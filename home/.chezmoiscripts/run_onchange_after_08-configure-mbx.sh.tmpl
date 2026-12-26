@@ -90,7 +90,7 @@ else:
         None,
     )
     if quota == 0:
-        print(f"warning: {vol} ({dev}) has no APFS hard quota; recreate or set a quota so build churn stays bounded.", file=sys.stderr)
+        print(f"warning: {vol} ({dev}) has no APFS hard quota; recreate it with -quota so build churn stays bounded.", file=sys.stderr)
     elif quota is None:
         print(f"warning: could not verify APFS quota for {vol} ({dev}).", file=sys.stderr)
 
