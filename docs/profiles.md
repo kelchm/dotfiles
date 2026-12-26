@@ -138,9 +138,9 @@ The `tools` module also deploys helpers alongside the core harnesses:
   These values are a starting point for a 60 GiB build volume with one or two active worktrees:
 
   - **`gc.max_size`** caps the shared store. It is counted against `gc.max_total_size` before build folders are, so an uncapped store can leave no room for them and every sweep then deletes active builds.
-  - **`target.max_age`** removes builds of deleted checkouts. Through 2.5.1, `mbx` treats a checkout as gone only when its nearest surviving parent is on the same filesystem as the cache, so with `cache_dir` on its own volume (or checkouts on a tmpfs `/tmp`) it never notices a deletion and `mbx cache stats` reports `0 stale`. [jdx/mr-boxington#1326](https://github.com/jdx/mr-boxington/pull/1326) fixes this in a later release, for checkouts built at least once with that release.
-  - **`1d` is meant for that setup.** It applies to live checkouts too: a managed target that no build has used for a day is removed, and the next build restores what it can from the cache. In targets still in use, and in `CARGO_TARGET_DIR` directories, it removes stale incremental state after about two days, plus unused build units where the filesystem records reads (APFS usually doesn't). Keep the 30-day default on machines without a small build volume.
-  - **Don't set `target.evict_first` to worktree folders** when most builds happen in worktrees: it evicts active builds ahead of everything else, including builds of deleted checkouts.
+  - **`target.max_age`** removes builds that nothing has used for that long. Builds of deleted checkouts don't wait for it: `mbx` clears them in its next sweep, even with `cache_dir` on its own volume. The exceptions are checkouts not built since `mbx` 2.6.0, and those on filesystems whose volume ID it can't read, such as a tmpfs `/tmp`. `mbx cache stats` keeps counting those as live after they are deleted.
+  - **`1d` is meant for a small build volume.** It applies to live checkouts too: a managed target that no build has used for a day is removed, and the next build restores what it can from the cache. In targets still in use, and in `CARGO_TARGET_DIR` directories, it removes stale incremental state after about two days, plus unused build units where the filesystem records reads (APFS usually doesn't). Keep the 30-day default elsewhere.
+  - **Don't set `target.evict_first` to worktree folders** when most builds happen in worktrees: it evicts active builds ahead of everything else.
 
   Bootstrap step 8 applies declared entries through `mbx settings set` so `mbx` itself handles validation, `0600` permissions, config-path resolution (including `$XDG_CONFIG_HOME`, on macOS too since 1.32; a Mac that exports it needs its existing `mbx/config.toml` moved there), and preserving unrelated local keys (`remote.token` is rejected here; use `remote.token_file` or `MBX_REMOTE_TOKEN`). Removing a key from `[data.mbx]` relinquishes it to local control (`mbx settings unset <key>` resets it). With `bootstrap = false`, run `mbx settings set` manually.
 
@@ -167,7 +167,7 @@ The `tools` module also deploys helpers alongside the core harnesses:
 
   If Spotlight has already indexed the volume, `sudo mdutil -X /Volumes/BuildCache` deletes the index after `-i off`; "error removing" lines are harmless when it ends with a count of files removed. The index can reach several GiB and `du` cannot see it without root.
 
-  To check that builds of deleted checkouts really go away, build in a throwaway worktree, delete the worktree, and confirm with `mbx gc --dry-run` that its build is selected once it is older than `target.max_age`. Sweeps over budget remove the least recently used build first, so a deleted checkout's recent build can outlast an active one; clear it by hand with `mbx cache remove <deleted checkout path>`.
+  To check that builds of deleted checkouts really go away, build in a throwaway worktree, delete the worktree, and confirm that `mbx cache stats` counts it as stale and `mbx gc --dry-run` selects its build. Clear a deleted checkout that still counts as live with `mbx cache remove <deleted checkout path>`, or leave it to `target.max_age`.
 - **Shared Colima VM (macOS, opt-in)** starts at login under launchd on Macs that declare its size in `chezmoi.toml` (`chezmoi edit-config`):
 
   ```toml

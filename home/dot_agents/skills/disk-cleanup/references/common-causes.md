@@ -40,7 +40,7 @@ Mostly reproducible, but each has its own cleanup command, and some remove more 
 |---|---|---|
 | Homebrew | `brew cleanup --dry-run` | `brew cleanup` (add `--prune=all` for every cached download) |
 | mise | `mise prune --dry-run` / `mise ls --prunable` (candidate list), `du -sh "$(mise cache path)"` | `mise uninstall <tool@version> ...` (exact vetted versions); `mise cache prune` or `mise cache clear` for downloads |
-| mbx | `mbx cache stats`, `mbx stats`, `mbx gc --dry-run` | `mbx gc`; it also removes managed targets that lost their `.json` record (`without a record` in the stats) once they pass the age or size limits. Through 2.5.1, when the cache and a deleted checkout are on different filesystems, mbx still counts it as live (`0 stale`); compare each `targets/v1/*.json` `workspace_root` with disk and clear confirmed-deleted ones with `mbx cache remove <path>` |
+| mbx | `mbx cache stats`, `mbx stats`, `mbx gc --dry-run` | `mbx gc`; it also removes managed targets that lost their `.json` record (`without a record` in the stats) once they pass the age or size limits. A deleted checkout on a different filesystem from the cache still counts as live if it was last built before mbx 2.6.0, or was on a filesystem without a volume ID mbx can read (such as tmpfs); compare each `targets/v1/*.json` `workspace_root` with disk and clear confirmed-deleted ones with `mbx cache remove <path>` |
 | uv | `du -sh "$(uv cache dir)"` | `uv cache prune` (dangling entries and cached environments, which uv recreates), `uv cache clean` |
 | pnpm | `pnpm store path` | `pnpm store prune` |
 | npm | `du -sh ~/.npm/_cacache` | `npm cache clean --force` |
