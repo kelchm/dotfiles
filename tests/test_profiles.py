@@ -1037,6 +1037,9 @@ esac
                     expect_darwin = platform == "darwin" and tools_enabled
                     expect_mbx = tools_enabled and not (platform == "darwin" and arch != "arm64")
                     self.assertEqual(".config/mise/conf.d/mbx.toml" in managed, expect_mbx)
+                    # Cargo's defaults don't depend on mbx, so Intel macOS gets them too.
+                    self.assertEqual(".cargo/config.toml" in managed, tools_enabled)
+                    self.assertEqual(".cargo" in managed, tools_enabled)
                     self.assertFalse(any("colima" in target for target in managed))
                     self.assertEqual(".local/share/hidden-display/hidden-display.m" in managed, expect_darwin)
                     self.assertEqual(".local/bin" in managed, expect_darwin)
@@ -1046,6 +1049,9 @@ esac
                         self.assertNotIn(".local/share", managed)
                     rendered_build = self.chezmoi("execute-template", "-f", str(build_script)).stdout
                     self.assertEqual(bool(rendered_build.strip()), expect_darwin)
+                    if tools_enabled:
+                        cargo_body = self.chezmoi("cat", str(self.home / ".cargo/config.toml")).stdout
+                        self.assertEqual(tomllib.loads(cargo_body), {"profile": {"dev": {"debug": 0}}})
                     if expect_mbx:
                         mbx_body = self.chezmoi("cat", str(self.home / ".config/mise/conf.d/mbx.toml")).stdout
                         mbx_cfg = tomllib.loads(mbx_body)

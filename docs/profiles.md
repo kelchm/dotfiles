@@ -7,7 +7,7 @@ A profile supplies module defaults on initialization. Every resulting switch is 
 | `desktop` | Personal Hyprland input/appearance overrides (Omarchy only) | Off | Off |
 | `git` | Personal Git include, its include block, and a bounded 1Password block in SSH config (the `git` module owns both) | On | On |
 | `agents` | Shared instructions/skills, the OpenCode Go provider invariant, and Claude and Codex settings | On | On |
-| `tools` | mise harnesses, gh, uv, `mbx` Cargo wrapper (except Intel macOS), updater environment, harness update task; on macOS, `hidden-display`, daily SQLite backup LaunchAgent, and Time Machine exclusions | On | On |
+| `tools` | mise harnesses, gh, uv, `mbx` Cargo wrapper (except Intel macOS), Cargo build defaults, updater environment, harness update task; on macOS, `hidden-display`, daily SQLite backup LaunchAgent, and Time Machine exclusions | On | On |
 | `runtimes` | Global Node LTS, Python 3.12, Python environment and Rust version-file settings | On | Off |
 | `tools-re` | REA CLI, Ghidra on macOS, and local skill when `agents` is enabled | Off | Off |
 | `shell` | Bash/Zsh/Fish/PowerShell startup files and shared shell environment | On | Off |
@@ -118,9 +118,11 @@ Earlier versions documented global REA registration. On a machine that used it, 
 
 The REA version belongs in `dotfiles.pins.rea` in `.chezmoidata.toml`; `harness:update` leaves it pinned. Ghidra follows Homebrew's formula. REA 6.8.0 accepts only Ghidra 12.1.x, while Homebrew supplies 12.2. Direct Ghidra analysis remains available; the local skill uses that route when REA rejects the installed version. A newer REA release can be tested and pinned when published. See the [released provider requirements](https://github.com/morluto/rea/blob/rea-agents-6.8.0/docs/installation.md#ghidra).
 
-## Extra tools (`mbx`, `hidden-display`, and macOS backups)
+## Extra tools (Cargo, `mbx`, `hidden-display`, and macOS backups)
 
 The `tools` module also deploys helpers alongside the core harnesses:
+
+- **Cargo defaults (`~/.cargo/config.toml`):** leaves debug information out of dev and test builds of every Rust project (`[profile.dev] debug = 0`). It was roughly 40–50% of the build data in the projects measured, and each worktree writes its own. Panics still name the file and line, but backtraces lose line numbers and debuggers show little. This file overrides a project's `Cargo.toml`; release builds are unaffected. To get debug information back, set `CARGO_PROFILE_DEV_DEBUG=2` for one command, or `[profile.dev] debug = 2` in the project's own `.cargo/config.toml`. The first apply replaces an existing `~/.cargo/config.toml` without asking, and Cargo prefers an old `~/.cargo/config` (no extension) over it, so check for both before enabling `tools` on a machine with its own Cargo settings.
 
 - **Mr. Boxington (`~/.config/mise/conf.d/mbx.toml`):** deployed on Apple Silicon macOS, Linux, and Windows (skipped on Intel macOS, where `mr-boxington` has no release binary). Pins `mr-boxington` in `.chezmoidata.toml`, uses `mbx`'s native per-OS cache directory (`~/Library/Caches/mbx`, `~/.cache/mbx`, `%LOCALAPPDATA%\mbx`) by default, and adds a `[wrappers.cargo]` command wrapper (`MBX_CARGO_SHIM_MODE=1`) so plain `cargo` runs share cached compilations and copy-on-write outputs on APFS, Btrfs, XFS, or ReFS Dev Drive (hard links and some copies on ext4; copies on plain NTFS; on Windows, managed `target` links are symlinks, or junctions when Windows denies the symlink privilege). Projects that set `CARGO_TARGET_DIR`, `--target-dir`, or `build.target-dir` keep their own target directory, but `mbx` still removes unused build units from it (list it in `target.keep` to prevent that); `build.build-dir` is also left intact (with the check lane disabled). Bypass `mbx` for one command with `MBX_DISABLE=1 cargo ...` (or `$env:MBX_DISABLE="1"; try { cargo ... } finally { Remove-Item Env:MBX_DISABLE }` in PowerShell). After enabling or updating without bootstrap, run `mise install && mise reshim`. For `rust-analyzer` background checks, run `mbx setup` interactively (choose *Create the shim without activating it* so mise's wrapper stays authoritative).
 
@@ -129,15 +131,19 @@ The `tools` module also deploys helpers alongside the core harnesses:
   ```toml
   [data.mbx]
       cache_dir = "/Volumes/BuildCache/mbx"
+      "gc.incremental_max_size" = "15GiB"
       "gc.max_size" = "15GiB"
-      "gc.max_total_size" = "50GiB"
+      "gc.min_free_size" = "10GiB"
       "gc.rustc_max_age" = "90d"
       "target.max_age" = "1d"
+      "target.max_size" = "30GiB"
   ```
 
-  These values are a starting point for a 60 GiB build volume with one or two active worktrees:
+  These values are a starting point for a 60 GiB build volume with one or two active worktrees. Without its own volume, `mbx` scales its limits to the main disk, and the defaults usually need no changes.
 
-  - **`gc.max_size`** caps the shared store. It is counted against `gc.max_total_size` before build folders are, so an uncapped store can leave no room for them and every sweep then deletes active builds.
+  - **Limit each kind of data separately:** `gc.max_size` for the shared store, `target.max_size` for build folders and `gc.incremental_max_size` for incremental state. Their defaults are shares of the volume's size, which is too small on a dedicated volume.
+  - **Don't set `gc.max_total_size`** where several builds run at once. `mbx` can't delete active builds, so once they use up the total, each sweep evicts the shared store, down to nothing if need be, and later builds repeat that work. To drop a total that was already applied, set it to `"none"`.
+  - **`gc.min_free_size`** is the safety net. The other limits count files that share blocks more than once and can be exceeded between sweeps; this one checks the space really free. Below it, `mbx` deletes past the other limits: incremental state first, then build folders, then the shared store.
   - **`target.max_age`** removes builds that nothing has used for that long. Builds of deleted checkouts don't wait for it: `mbx` clears them in its next sweep, even with `cache_dir` on its own volume. The exceptions are checkouts on a different volume from the cache that were not built since `mbx` 2.6.0, or whose volume ID it can't read, such as a tmpfs `/tmp`. `mbx cache stats` keeps counting those as live after they are deleted.
   - **`1d` is meant for a small build volume.** It applies to live checkouts too: a managed target that no build has used for a day is removed, and the next build restores what it can from the cache. In targets still in use, and in `CARGO_TARGET_DIR` directories, it removes stale incremental state after about two days, plus unused build units where the filesystem records reads (APFS usually doesn't). Keep the 30-day default elsewhere.
   - **Don't set `target.evict_first` to worktree folders** when most builds happen in worktrees: it evicts active builds ahead of everything else.

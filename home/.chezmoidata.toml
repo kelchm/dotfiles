@@ -55,6 +55,8 @@ agents = [
     ".config/opencode/**",
 ]
 tools = [
+    ".cargo",
+    ".cargo/config.toml",
     ".colima",
     ".colima/**",
     ".config/mise",

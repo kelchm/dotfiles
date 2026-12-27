@@ -1,0 +1,11 @@
+# Cargo defaults for every Rust project on this machine. A profile set here
+# overrides the one in a project's Cargo.toml. A project's own
+# .cargo/config.toml or an environment variable overrides this file.
+
+# Leave debug information out of dev and test builds. It is about half of what
+# they write, once per worktree. Panics still name the file and line, but
+# backtraces lose line numbers and debuggers show little. To get it back:
+#   POSIX:      CARGO_PROFILE_DEV_DEBUG=2 cargo build
+#   PowerShell: $env:CARGO_PROFILE_DEV_DEBUG="2"; try { cargo build } finally { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG }
+[profile.dev]
+debug = 0
